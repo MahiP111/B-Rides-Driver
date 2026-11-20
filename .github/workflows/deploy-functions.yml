@@ -1,0 +1,72 @@
+name: Deploy Firebase Cloud Functions
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy-functions:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate required secrets
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+        run: |
+          missing=0
+          for var in FIREBASE_SERVICE_ACCOUNT_JSON RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub Actions secret: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Write Firebase service account and Functions .env
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+        run: |
+          if printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" | grep -q '"private_key"'; then
+            printf '%s\n' "$FIREBASE_SERVICE_ACCOUNT_JSON" > /tmp/firebase-sa.json
+          else
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" | base64 -d > /tmp/firebase-sa.json
+          fi
+
+          {
+            printf 'RAZORPAY_KEY_ID=%s\n' "$RAZORPAY_KEY_ID"
+            printf 'RAZORPAY_KEY_SECRET=%s\n' "$RAZORPAY_KEY_SECRET"
+            printf 'RAZORPAY_WEBHOOK_SECRET=%s\n' "$RAZORPAY_WEBHOOK_SECRET"
+            printf 'FIRESTORE_DATABASE_ID=%s\n' "ai-studio-android-bridesdr-c949f129-0eb2-421f-be9f-99dbcb91e889"
+          } > functions/.env
+
+      - name: Install and build Cloud Functions
+        working-directory: functions
+        run: |
+          npm install
+          npm run build
+
+      - name: Deploy Cloud Functions to Firebase (b-rides-971d5)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/firebase-sa.json
+        run: |
+          npx --yes firebase-tools@latest deploy --only functions --project b-rides-971d5 --non-interactive --force
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -f /tmp/firebase-sa.json functions/.env

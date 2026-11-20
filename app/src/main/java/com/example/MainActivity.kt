@@ -378,6 +378,7 @@ private fun DriverMainWorkspace(
                 onCreateOrder = viewModel::createSubscriptionOrder,
                 onSubmitManualUpiPayment = viewModel::submitManualUpiPayment,
                 onVerifyGatewayPayment = viewModel::verifySubscriptionPayment,
+                onGatewayCheckoutError = viewModel::onRazorpayCheckoutError,
                 onDismissPendingOrder = viewModel::clearPendingGatewayOrder
               )
             }

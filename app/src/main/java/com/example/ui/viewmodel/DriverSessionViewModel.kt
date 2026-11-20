@@ -337,14 +337,13 @@ class DriverSessionViewModel(
           _actionFeedback.update {
             it.copy(
               isBusy = false,
-              pendingGatewayOrder = order,
-              successMessage = "Payment order ${order.gatewayOrderId} created. Complete gateway verification."
+              pendingGatewayOrder = order
             )
           }
         }
         .onFailure { err ->
           _actionFeedback.update {
-            it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Failed to create payment order.")
+            it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Failed to create Razorpay order.")
           }
         }
     }
@@ -362,7 +361,7 @@ class DriverSessionViewModel(
     gatewayPaymentId: String,
     gatewaySignature: String
   ) {
-    runAction("Payment verified and subscription activated!") {
+    runAction("Razorpay payment verified and subscription activated!") {
       subEarningsRepository.verifySubscriptionPayment(
         paymentId, gatewayOrderId, gatewayPaymentId, gatewaySignature
       ).also { res ->
@@ -370,6 +369,15 @@ class DriverSessionViewModel(
           _actionFeedback.update { it.copy(pendingGatewayOrder = null) }
         }
       }
+    }
+  }
+
+  fun onRazorpayCheckoutError(message: String) {
+    _actionFeedback.update {
+      it.copy(
+        pendingGatewayOrder = null,
+        errorMessage = message.ifBlank { "Razorpay payment failed. Please try again." }
+      )
     }
   }
 

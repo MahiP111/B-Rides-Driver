@@ -19,4 +19,6 @@ debug.keystore
 *-debug.log
 functions/node_modules/
 functions/lib/
+functions/.env
+
 

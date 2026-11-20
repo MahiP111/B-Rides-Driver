@@ -1,4 +1,5 @@
 import * as crypto from "crypto";
+import * as https from "https";
 import * as admin from "firebase-admin";
 import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
@@ -352,8 +353,154 @@ export const cancelActiveRide = onCall(
   }
 );
 
+function safeHmacEquals(expectedHex: string, actualHex: string): boolean {
+  const expectedBuf = Buffer.from(expectedHex.trim().toLowerCase(), "utf8");
+  const actualBuf = Buffer.from(actualHex.trim().toLowerCase(), "utf8");
+  if (expectedBuf.length === 0 || expectedBuf.length !== actualBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function getRazorpayCredentials(): { keyId: string; keySecret: string } {
+  const keyId = (process.env.RAZORPAY_KEY_ID || "").trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
+  if (
+    !keyId ||
+    !keySecret ||
+    keyId.includes("YOUR_") ||
+    keySecret.includes("YOUR_")
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Razorpay API keys (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on Firebase Cloud Functions."
+    );
+  }
+  return { keyId, keySecret };
+}
+
+function postRazorpayOrder(
+  keyId: string,
+  keySecret: string,
+  payload: Record<string, unknown>
+): Promise<{ statusCode: number; body: { id?: string; error?: { description?: string; code?: string } } }> {
+  return new Promise((resolve, reject) => {
+    const bodyText = JSON.stringify(payload);
+    const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+    const req = https.request(
+      {
+        hostname: "api.razorpay.com",
+        port: 443,
+        path: "/v1/orders",
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(bodyText),
+        },
+      },
+      (res) => {
+        let raw = "";
+        res.on("data", (chunk) => {
+          raw += chunk;
+        });
+        res.on("end", () => {
+          try {
+            const parsed = raw ? JSON.parse(raw) : {};
+            resolve({ statusCode: res.statusCode ?? 500, body: parsed });
+          } catch {
+            resolve({ statusCode: res.statusCode ?? 500, body: {} });
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.write(bodyText);
+    req.end();
+  });
+}
+
 /**
- * Creates a server-side subscription payment order (manual renewal only).
+ * Shared idempotent transaction to activate a driver's subscription once Razorpay payment
+ * is cryptographically verified (via Checkout HMAC signature or Razorpay Webhook).
+ */
+async function activateVerifiedSubscription(
+  paymentRef: FirebaseFirestore.DocumentReference,
+  gatewayPaymentId: string,
+  expectedDriverId?: string,
+  expectedOrderId?: string
+): Promise<{
+  status: string;
+  periodExpiresAt: admin.firestore.Timestamp;
+  graceUntil: admin.firestore.Timestamp;
+}> {
+  return db.runTransaction(async (tx) => {
+    const paySnap = await tx.get(paymentRef);
+    if (!paySnap.exists) {
+      throw new HttpsError("not-found", "Payment order not found.");
+    }
+    const pay = paySnap.data()!;
+    if (expectedDriverId && pay.driverId !== expectedDriverId) {
+      throw new HttpsError("permission-denied", "Payment ownership mismatch.");
+    }
+    if (expectedOrderId && pay.gatewayOrderId !== expectedOrderId) {
+      throw new HttpsError("permission-denied", "Payment order ID mismatch.");
+    }
+    if (pay.status === "VERIFIED_PAID") {
+      return {
+        status: "ACTIVE",
+        periodExpiresAt: pay.periodExpiresAt as admin.firestore.Timestamp,
+        graceUntil: pay.graceUntil as admin.firestore.Timestamp,
+      };
+    }
+
+    const driverRef = db.collection("drivers").doc(pay.driverId);
+    const [drvSnap, planSnap] = await Promise.all([
+      tx.get(driverRef),
+      tx.get(db.collection("subscriptionPlans").doc(pay.planId)),
+    ]);
+    if (!drvSnap.exists) {
+      throw new HttpsError("not-found", "Driver profile not found.");
+    }
+
+    const fallbackDays = pay.planType === "MONTHLY" ? 30 : pay.planType === "WEEKLY" ? 7 : 1;
+    const durationDays = Number(planSnap.data()?.durationDays ?? fallbackDays);
+    const now = admin.firestore.Timestamp.now();
+    const existingGrace = drvSnap.data()?.subscriptionGraceUntil as admin.firestore.Timestamp | undefined;
+    const baseStartMs = existingGrace && existingGrace.toMillis() > now.toMillis()
+      ? existingGrace.toMillis()
+      : now.toMillis();
+
+    const periodStartAt = admin.firestore.Timestamp.fromMillis(baseStartMs);
+    const expiryDate = new Date(baseStartMs + durationDays * 24 * 60 * 60 * 1000);
+    const periodExpiresAt = admin.firestore.Timestamp.fromDate(expiryDate);
+    const graceUntil = computeIstGraceEnd(expiryDate);
+
+    tx.update(paymentRef, {
+      gatewayPaymentId,
+      status: "VERIFIED_PAID",
+      periodStartAt,
+      periodExpiresAt,
+      graceUntil,
+      updatedAt: now,
+    });
+
+    tx.update(driverRef, {
+      subscriptionPlanType: pay.planType,
+      subscriptionStatus: "ACTIVE",
+      subscriptionStartAt: periodStartAt,
+      subscriptionExpiresAt: periodExpiresAt,
+      subscriptionGraceUntil: graceUntil,
+      updatedAt: now,
+    });
+
+    return { status: "ACTIVE", periodExpiresAt, graceUntil };
+  });
+}
+
+/**
+ * Creates a server-side Razorpay Order (`POST https://api.razorpay.com/v1/orders`)
+ * for manual driver subscription renewal.
  * Weekly and monthly plans must be configured by admin in `subscriptionPlans`.
  */
 export const createSubscriptionOrder = onCall(
@@ -364,6 +511,8 @@ export const createSubscriptionOrder = onCall(
     if (!planId || !idempotencyKey) {
       throw new HttpsError("invalid-argument", "planId and idempotencyKey are required.");
     }
+
+    const { keyId: razorpayKeyId, keySecret: razorpayKeySecret } = getRazorpayCredentials();
 
     const [driverSnap, planSnap] = await Promise.all([
       db.collection("drivers").doc(driverId).get(),
@@ -398,19 +547,54 @@ export const createSubscriptionOrder = onCall(
       throw new HttpsError("failed-precondition", "Plan does not match driver vehicle category.");
     }
 
+    const durationDays = Number(plan.durationDays ?? (plan.planType === "MONTHLY" ? 30 : plan.planType === "WEEKLY" ? 7 : 1));
+    const planDescription = `B RIDES ${plan.planType} Driver Plan (${durationDays} day${durationDays === 1 ? "" : "s"})`;
+
     const paymentRef = db.collection("subscriptionPayments").doc(`${driverId}_${idempotencyKey}`);
     const existing = await paymentRef.get();
     if (existing.exists) {
+      const existingData = existing.data()!;
+      const existingAmountInr = Number(existingData.amountInr ?? plan.priceInr);
       return {
         paymentId: existing.id,
-        gatewayOrderId: existing.data()!.gatewayOrderId,
-        amountInr: existing.data()!.amountInr,
+        gatewayOrderId: existingData.gatewayOrderId,
+        amountInr: existingAmountInr,
+        amountPaise: Math.round(existingAmountInr * 100),
         currency: "INR",
+        razorpayKeyId,
+        planType: String(existingData.planType ?? plan.planType),
+        planDescription,
+        driverName: String(driver.fullName ?? ""),
+        driverPhone: String(driver.phoneNumber ?? ""),
       };
     }
 
-    // Integrate payment gateway (e.g., Razorpay Orders API) using secret env var process.env.RAZORPAY_KEY_SECRET
-    const gatewayOrderId = `order_brides_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const amountPaise = Math.round(Number(plan.priceInr) * 100);
+    const receipt = `br_${driverId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12)}_${idempotencyKey.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20)}`;
+
+    const { statusCode, body: razorpayBody } = await postRazorpayOrder(
+      razorpayKeyId,
+      razorpayKeySecret,
+      {
+        amount: amountPaise,
+        currency: "INR",
+        receipt,
+        notes: {
+          driverId,
+          planId,
+          planType: String(plan.planType),
+          vehicleCategory: String(plan.vehicleCategory),
+          app: "BRIDES_DRIVER",
+        },
+      }
+    );
+
+    if (statusCode < 200 || statusCode >= 300 || !razorpayBody.id) {
+      const reason = razorpayBody.error?.description || `Razorpay API returned HTTP ${statusCode}`;
+      throw new HttpsError("internal", `Razorpay order creation failed: ${reason}`);
+    }
+
+    const gatewayOrderId = razorpayBody.id;
     const now = admin.firestore.Timestamp.now();
 
     await paymentRef.set({
@@ -420,7 +604,7 @@ export const createSubscriptionOrder = onCall(
       vehicleCategory: plan.vehicleCategory,
       amountInr: plan.priceInr,
       currency: "INR",
-      paymentMode: "GATEWAY",
+      paymentMode: "RAZORPAY",
       gatewayOrderId,
       idempotencyKey,
       status: "CREATED",
@@ -428,12 +612,24 @@ export const createSubscriptionOrder = onCall(
       updatedAt: now,
     });
 
-    return { paymentId: paymentRef.id, gatewayOrderId, amountInr: plan.priceInr, currency: "INR" };
+    return {
+      paymentId: paymentRef.id,
+      gatewayOrderId,
+      amountInr: plan.priceInr,
+      amountPaise,
+      currency: "INR",
+      razorpayKeyId,
+      planType: String(plan.planType),
+      planDescription,
+      driverName: String(driver.fullName ?? ""),
+      driverPhone: String(driver.phoneNumber ?? ""),
+    };
   }
 );
 
 /**
- * Verifies gateway signature on the server before activating driver subscription.
+ * Verifies Razorpay Checkout HMAC-SHA256 signature on the server using RAZORPAY_KEY_SECRET
+ * before activating the driver's subscription.
  * Never activates subscription from client-side claims alone.
  */
 export const verifySubscriptionPayment = onCall(
@@ -450,86 +646,110 @@ export const verifySubscriptionPayment = onCall(
       throw new HttpsError("invalid-argument", "Missing payment verification fields.");
     }
 
-    const gatewaySecret = process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET;
-    if (!gatewaySecret) {
-      throw new HttpsError("failed-precondition", "Payment gateway secret is not configured on backend.");
-    }
+    const { keySecret } = getRazorpayCredentials();
 
     const expectedSig = crypto
-      .createHmac("sha256", gatewaySecret)
+      .createHmac("sha256", keySecret)
       .update(`${gatewayOrderId}|${gatewayPaymentId}`)
       .digest("hex");
 
-    if (!crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(gatewaySignature))) {
-      throw new HttpsError("permission-denied", "Payment signature verification failed.");
+    if (!safeHmacEquals(expectedSig, gatewaySignature)) {
+      throw new HttpsError("permission-denied", "Razorpay payment signature verification failed.");
     }
 
     const paymentRef = db.collection("subscriptionPayments").doc(paymentId);
-    const driverRef = db.collection("drivers").doc(driverId);
-
-    return db.runTransaction(async (tx) => {
-      const [paySnap, drvSnap] = await Promise.all([tx.get(paymentRef), tx.get(driverRef)]);
-      if (!paySnap.exists) throw new HttpsError("not-found", "Payment order not found.");
-      const pay = paySnap.data()!;
-      if (pay.driverId !== driverId || pay.gatewayOrderId !== gatewayOrderId) {
-        throw new HttpsError("permission-denied", "Payment ownership mismatch.");
-      }
-      if (pay.status === "VERIFIED_PAID") {
-        return { status: "ACTIVE", periodExpiresAt: pay.periodExpiresAt, graceUntil: pay.graceUntil };
-      }
-
-      const planSnap = await tx.get(db.collection("subscriptionPlans").doc(pay.planId));
-      const durationDays = Number(planSnap.data()?.durationDays ?? 1);
-      const now = admin.firestore.Timestamp.now();
-      const existingGrace = drvSnap.data()?.subscriptionGraceUntil as admin.firestore.Timestamp | undefined;
-      const baseStartMs = existingGrace && existingGrace.toMillis() > now.toMillis()
-        ? existingGrace.toMillis()
-        : now.toMillis();
-
-      const periodStartAt = admin.firestore.Timestamp.fromMillis(baseStartMs);
-      const expiryDate = new Date(baseStartMs + durationDays * 24 * 60 * 60 * 1000);
-      const periodExpiresAt = admin.firestore.Timestamp.fromDate(expiryDate);
-      const graceUntil = computeIstGraceEnd(expiryDate);
-
-      tx.update(paymentRef, {
-        gatewayPaymentId,
-        status: "VERIFIED_PAID",
-        periodStartAt,
-        periodExpiresAt,
-        graceUntil,
-        updatedAt: now,
-      });
-
-      tx.update(driverRef, {
-        subscriptionPlanType: pay.planType,
-        subscriptionStatus: "ACTIVE",
-        subscriptionStartAt: periodStartAt,
-        subscriptionExpiresAt: periodExpiresAt,
-        subscriptionGraceUntil: graceUntil,
-        updatedAt: now,
-      });
-
-      return { status: "ACTIVE", periodExpiresAt, graceUntil };
-    });
+    return activateVerifiedSubscription(paymentRef, gatewayPaymentId, driverId, gatewayOrderId);
   }
 );
 
 /**
- * Webhook endpoint for asynchronous gateway confirmation.
+ * Razorpay Webhook endpoint (`payment.captured`, `order.paid`, `payment.failed`)
+ * for asynchronous server-to-server subscription activation and failure tracking.
  */
 export const paymentGatewayWebhook = onRequest({ region: REGION }, async (req, res) => {
-  const secret = process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET;
+  if (req.method !== "POST") {
+    res.status(405).send("Method Not Allowed");
+    return;
+  }
+
+  const webhookSecret = (
+    process.env.RAZORPAY_WEBHOOK_SECRET ||
+    process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET ||
+    ""
+  ).trim();
   const sig = req.header("x-razorpay-signature");
-  if (!secret || !sig) {
+
+  if (!webhookSecret || !sig) {
     res.status(401).send("Unauthorized");
     return;
   }
-  const expected = crypto.createHmac("sha256", secret).update(req.rawBody).digest("hex");
-  if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {
+
+  const expected = crypto.createHmac("sha256", webhookSecret).update(req.rawBody).digest("hex");
+  if (!safeHmacEquals(expected, sig)) {
     res.status(403).send("Invalid signature");
     return;
   }
-  res.status(200).json({ received: true });
+
+  try {
+    const event = req.body as {
+      event?: string;
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            error_description?: string;
+          };
+        };
+        order?: {
+          entity?: {
+            id?: string;
+          };
+        };
+      };
+    };
+
+    const eventType = event?.event || "";
+    const paymentEntity = event?.payload?.payment?.entity;
+    const orderEntity = event?.payload?.order?.entity;
+    const razorpayOrderId = paymentEntity?.order_id || orderEntity?.id;
+    const razorpayPaymentId = paymentEntity?.id || "";
+
+    if (razorpayOrderId && (eventType === "payment.captured" || eventType === "order.paid")) {
+      const snap = await db
+        .collection("subscriptionPayments")
+        .where("gatewayOrderId", "==", razorpayOrderId)
+        .limit(1)
+        .get();
+
+      if (!snap.empty && razorpayPaymentId) {
+        await activateVerifiedSubscription(snap.docs[0].ref, razorpayPaymentId, undefined, razorpayOrderId);
+      }
+    } else if (razorpayOrderId && eventType === "payment.failed") {
+      const snap = await db
+        .collection("subscriptionPayments")
+        .where("gatewayOrderId", "==", razorpayOrderId)
+        .limit(1)
+        .get();
+
+      if (!snap.empty) {
+        const docSnap = snap.docs[0];
+        if (docSnap.data().status !== "VERIFIED_PAID") {
+          await docSnap.ref.update({
+            status: "FAILED",
+            gatewayPaymentId: razorpayPaymentId || null,
+            rejectionReason: (paymentEntity?.error_description || "Razorpay payment failed").slice(0, 240),
+            updatedAt: admin.firestore.Timestamp.now(),
+          });
+        }
+      }
+    }
+
+    res.status(200).json({ received: true });
+  } catch (err) {
+    console.error("Razorpay webhook processing failed", err);
+    res.status(500).json({ error: "Webhook processing failed" });
+  }
 });
 
 /**

@@ -69,12 +69,17 @@ jobs:
             echo "::warning::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets so Firebase initializes in the APK."
           fi
 
-      - name: Configure optional Maps API key secret
+      - name: Configure optional API key secrets
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
         run: |
+          : > .env
           if [ -n "$MAPS_API_KEY" ]; then
-            echo "MAPS_API_KEY=$MAPS_API_KEY" > .env
+            echo "MAPS_API_KEY=$MAPS_API_KEY" >> .env
+          fi
+          if [ -n "$RAZORPAY_KEY_ID" ]; then
+            echo "RAZORPAY_KEY_ID=$RAZORPAY_KEY_ID" >> .env
           fi
 
       - name: Build Debug APK

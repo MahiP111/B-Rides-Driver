@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.AppTimeAndCurrency
 import com.example.core.AppTimeAndCurrency.toInstantCompat
@@ -59,6 +60,7 @@ import com.example.domain.model.SubscriptionPlan
 import com.example.domain.model.SubscriptionPlanType
 import com.example.domain.model.SubscriptionStatus
 import com.example.domain.model.UiState
+import com.example.ui.components.RazorpayCheckoutDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SubscriptionStatusBadge
 import com.example.ui.components.vehicleCategoryLabel
@@ -86,6 +88,7 @@ fun SubscriptionScreen(
   onCreateOrder: (String) -> Unit,
   onSubmitManualUpiPayment: (plan: SubscriptionPlan, utrReference: String) -> Unit,
   onVerifyGatewayPayment: (paymentId: String, orderId: String, gatewayPaymentId: String, signature: String) -> Unit,
+  onGatewayCheckoutError: (String) -> Unit,
   onDismissPendingOrder: () -> Unit
 ) {
   val effectiveStatus = profile.effectiveSubscriptionStatus()
@@ -282,56 +285,22 @@ fun SubscriptionScreen(
     )
   }
 
-  // Gateway Checkout Verification Dialog (when Cloud Function returns an online gateway order)
+  // Official Razorpay Standard Checkout (launches automatically when createSubscriptionOrder succeeds)
   feedback.pendingGatewayOrder?.let { order ->
-    var gatewayPaymentId by remember { mutableStateOf("") }
-    var gatewaySignature by remember { mutableStateOf("") }
-
-    AlertDialog(
-      onDismissRequest = onDismissPendingOrder,
-      title = { Text("Complete Gateway Verification") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = "Order ${order.gatewayOrderId} created for ${AppTimeAndCurrency.formatInr(order.amountInr)}. " +
-              "Enter the Payment Gateway callback payment ID & signature to verify on the backend.",
-            style = MaterialTheme.typography.bodySmall
-          )
-          OutlinedTextField(
-            value = gatewayPaymentId,
-            onValueChange = { gatewayPaymentId = it },
-            label = { Text("Gateway Payment ID (e.g. pay_...)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("gateway_payment_id_input")
-          )
-          OutlinedTextField(
-            value = gatewaySignature,
-            onValueChange = { gatewaySignature = it },
-            label = { Text("Gateway Signature") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("gateway_signature_input")
-          )
-        }
+    RazorpayCheckoutDialog(
+      order = order,
+      driverNameFallback = profile.fullName,
+      driverPhoneFallback = profile.phoneNumber,
+      onPaymentAuthorized = { razorpayPaymentId, razorpayOrderId, razorpaySignature ->
+        onVerifyGatewayPayment(
+          order.paymentId,
+          razorpayOrderId.ifBlank { order.gatewayOrderId },
+          razorpayPaymentId,
+          razorpaySignature
+        )
       },
-      confirmButton = {
-        Button(
-          onClick = {
-            onVerifyGatewayPayment(
-              order.paymentId,
-              order.gatewayOrderId,
-              gatewayPaymentId.trim(),
-              gatewaySignature.trim()
-            )
-          },
-          enabled = !feedback.isBusy && gatewayPaymentId.isNotBlank() && gatewaySignature.isNotBlank(),
-          modifier = Modifier.testTag("verify_subscription_payment_button")
-        ) {
-          Text("Verify with Backend")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = onDismissPendingOrder) { Text("Close") }
-      }
+      onPaymentFailed = onGatewayCheckoutError,
+      onDismiss = onDismissPendingOrder
     )
   }
 }
@@ -431,9 +400,13 @@ private fun SubscriptionCheckoutDialog(
   onSubmitUpiUtr: (String) -> Unit,
   onStartOnlineGateway: () -> Unit
 ) {
+  val hasConfiguredRazorpayKey = remember {
+    BuildConfig.RAZORPAY_KEY_ID.isNotBlank() &&
+      !BuildConfig.RAZORPAY_KEY_ID.contains("YOUR_", ignoreCase = true)
+  }
   var selectedTab by remember {
     mutableStateOf(
-      if (paymentUpiConfig.gatewayEnabled) CheckoutPaymentTab.ONLINE_GATEWAY
+      if (paymentUpiConfig.gatewayEnabled || hasConfiguredRazorpayKey) CheckoutPaymentTab.ONLINE_GATEWAY
       else CheckoutPaymentTab.UPI_MANUAL
     )
   }
@@ -509,16 +482,16 @@ private fun SubscriptionCheckoutDialog(
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           FilterChip(
+            selected = selectedTab == CheckoutPaymentTab.ONLINE_GATEWAY,
+            onClick = { selectedTab = CheckoutPaymentTab.ONLINE_GATEWAY },
+            label = { Text("Razorpay") },
+            modifier = Modifier.weight(1f).testTag("checkout_tab_gateway")
+          )
+          FilterChip(
             selected = selectedTab == CheckoutPaymentTab.UPI_MANUAL,
             onClick = { selectedTab = CheckoutPaymentTab.UPI_MANUAL },
             label = { Text("UPI & UTR") },
             modifier = Modifier.weight(1f).testTag("checkout_tab_upi")
-          )
-          FilterChip(
-            selected = selectedTab == CheckoutPaymentTab.ONLINE_GATEWAY,
-            onClick = { selectedTab = CheckoutPaymentTab.ONLINE_GATEWAY },
-            label = { Text("Gateway") },
-            modifier = Modifier.weight(1f).testTag("checkout_tab_gateway")
           )
         }
 
@@ -583,7 +556,7 @@ private fun SubscriptionCheckoutDialog(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = BrandCobalt)
             Text(
-              text = "Creates a server-signed order via Firebase Cloud Functions (`createSubscriptionOrder` in asia-south1) for automated Razorpay verification.",
+              text = "Pay instantly via UPI, Cards, or NetBanking with Razorpay. Your subscription activates automatically after server HMAC-SHA256 verification.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -606,7 +579,7 @@ private fun SubscriptionCheckoutDialog(
           enabled = !isBusy,
           modifier = Modifier.testTag("create_gateway_order_button")
         ) {
-          Text("Create Gateway Order")
+          Text("Pay via Razorpay")
         }
       }
     },
@@ -642,10 +615,10 @@ private fun PaymentHistoryRowCard(payment: SubscriptionPayment) {
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.SemiBold
         )
-        val refLabel = if (!payment.upiTransactionRef.isNullOrBlank()) {
-          "UTR: ${payment.upiTransactionRef}"
-        } else {
-          "Order: ${payment.gatewayOrderId}"
+        val refLabel = when {
+          !payment.upiTransactionRef.isNullOrBlank() -> "UTR: ${payment.upiTransactionRef}"
+          !payment.gatewayPaymentId.isNullOrBlank() -> "Razorpay: ${payment.gatewayPaymentId}"
+          else -> "Order: ${payment.gatewayOrderId}"
         }
         Text(
           text = "$refLabel • ${AppTimeAndCurrency.formatIstDateTime(payment.createdAt)}",

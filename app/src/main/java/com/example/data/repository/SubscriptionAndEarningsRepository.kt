@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.BuildConfig
 import com.example.core.FirebaseServices
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
@@ -30,7 +31,13 @@ data class CreatedSubscriptionOrder(
   val paymentId: String,
   val gatewayOrderId: String,
   val amountInr: Double,
-  val currency: String
+  val amountPaise: Long,
+  val currency: String,
+  val razorpayKeyId: String,
+  val planType: String,
+  val planDescription: String,
+  val driverName: String,
+  val driverPhone: String
 )
 
 class SubscriptionAndEarningsRepository(private val appContext: Context) {
@@ -225,13 +232,29 @@ class SubscriptionAndEarningsRepository(private val appContext: Context) {
           )
         )
         .await()
-      val data = res.getData() as? Map<*, *> ?: error("Empty order response from server.")
+      val data = res.getData() as? Map<*, *> ?: error("Empty Razorpay order response from server.")
+      val amountInr = (data["amountInr"] as? Number)?.toDouble() ?: 0.0
+      val amountPaise = (data["amountPaise"] as? Number)?.toLong() ?: Math.round(amountInr * 100.0)
+      val serverKeyId = (data["razorpayKeyId"] as? String).orEmpty().trim()
+      val fallbackBuildKey = BuildConfig.RAZORPAY_KEY_ID.trim()
+        .takeIf { it.isNotBlank() && !it.contains("YOUR_", ignoreCase = true) }
+        .orEmpty()
+      val effectiveKeyId = serverKeyId.ifBlank { fallbackBuildKey }
+      val gatewayOrderId = (data["gatewayOrderId"] as? String).orEmpty().trim()
+      require(gatewayOrderId.isNotBlank()) { "Razorpay order ID missing from server response." }
+
       Result.success(
         CreatedSubscriptionOrder(
-          paymentId = data["paymentId"] as? String ?: "",
-          gatewayOrderId = data["gatewayOrderId"] as? String ?: "",
-          amountInr = (data["amountInr"] as? Number)?.toDouble() ?: 0.0,
-          currency = data["currency"] as? String ?: "INR"
+          paymentId = (data["paymentId"] as? String).orEmpty(),
+          gatewayOrderId = gatewayOrderId,
+          amountInr = amountInr,
+          amountPaise = amountPaise,
+          currency = (data["currency"] as? String).orEmpty().ifBlank { "INR" },
+          razorpayKeyId = effectiveKeyId,
+          planType = (data["planType"] as? String).orEmpty(),
+          planDescription = (data["planDescription"] as? String).orEmpty(),
+          driverName = (data["driverName"] as? String).orEmpty(),
+          driverPhone = (data["driverPhone"] as? String).orEmpty()
         )
       )
     } catch (e: CancellationException) {
@@ -240,12 +263,12 @@ class SubscriptionAndEarningsRepository(private val appContext: Context) {
       handleFirestoreError(e, OperationType.FUNCTION, "functions/createSubscriptionOrder")
       val friendly = when (e.code) {
         FirebaseFunctionsException.Code.NOT_FOUND ->
-          "Online gateway Cloud Function is not deployed yet on Firebase (asia-south1). Use 'UPI & UTR Verification' below to submit payment now."
+          "Razorpay Cloud Function (`createSubscriptionOrder`) is not deployed yet on Firebase (asia-south1). Deploy functions or use 'UPI & UTR' below."
         FirebaseFunctionsException.Code.UNAVAILABLE ->
-          "Payment gateway backend is currently unreachable. Check your internet connection or use 'UPI & UTR Verification'."
+          "Razorpay backend is currently unreachable. Check your internet connection or use 'UPI & UTR'."
         FirebaseFunctionsException.Code.FAILED_PRECONDITION ->
-          e.message ?: "Plan pricing or payment gateway is not configured on backend."
-        else -> e.localizedMessage ?: "Failed to create online payment order."
+          e.message ?: "Razorpay API keys or plan pricing are not configured on Firebase Cloud Functions."
+        else -> e.localizedMessage ?: "Failed to create Razorpay order."
       }
       Result.failure(IllegalStateException(friendly, e))
     } catch (e: Exception) {
@@ -276,6 +299,10 @@ class SubscriptionAndEarningsRepository(private val appContext: Context) {
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
+    } catch (e: FirebaseFunctionsException) {
+      handleFirestoreError(e, OperationType.FUNCTION, "functions/verifySubscriptionPayment")
+      val friendly = e.message ?: "Razorpay payment signature verification failed on server."
+      Result.failure(IllegalStateException(friendly, e))
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.FUNCTION, "functions/verifySubscriptionPayment")
       Result.failure(e)
