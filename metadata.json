@@ -1,0 +1,13 @@
+{
+  "name": "B RIDES Driver",
+  "description": "Production Android Driver App for B RIDES ride-hailing platform in Visakhapatnam, India.",
+  "requestFramePermissions": [
+    "ACCESS_FINE_LOCATION",
+    "ACCESS_COARSE_LOCATION",
+    "POST_NOTIFICATIONS",
+    "CAMERA"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

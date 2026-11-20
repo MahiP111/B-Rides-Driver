@@ -1,0 +1,27 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Deny all access by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Private driver KYC documents & profile photos: strictly isolated to the owning driver
+    // Admin access is performed via Firebase Admin SDK / Cloud Functions.
+    match /drivers/{driverId}/{folder}/{fileName} {
+      allow read: if request.auth != null &&
+                     request.auth.uid == driverId &&
+                     folder in ['kyc', 'profile'];
+
+      allow write: if request.auth != null &&
+                      request.auth.uid == driverId &&
+                      folder in ['kyc', 'profile'] &&
+                      request.resource != null &&
+                      request.resource.size <= 10 * 1024 * 1024 &&
+                      (
+                        request.resource.contentType.matches('image/.*') ||
+                        request.resource.contentType == 'application/pdf'
+                      );
+    }
+  }
+}

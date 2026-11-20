@@ -1,0 +1,308 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidVehicleCategory(cat) {
+      return cat in ['BIKE_TAXI', 'AUTO_RICKSHAW', 'CAR_TAXI'];
+    }
+
+    function isValidApprovalStatus(st) {
+      return st in ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED'];
+    }
+
+    function isValidSubscriptionStatus(st) {
+      return st in ['NONE', 'ACTIVE', 'GRACE_PERIOD', 'EXPIRED'];
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['en', 'te'];
+    }
+
+    function isValidDriverProfile(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+        data.phoneNumber is string && data.phoneNumber.size() >= 8 && data.phoneNumber.size() <= 20 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+        data.address is string && data.address.size() >= 5 && data.address.size() <= 240 &&
+        (!('profilePhotoPath' in data) || (data.profilePhotoPath is string && data.profilePhotoPath.size() <= 300)) &&
+        isValidVehicleCategory(data.vehicleCategory) &&
+        data.vehicleRegistrationNumber is string && data.vehicleRegistrationNumber.size() >= 4 && data.vehicleRegistrationNumber.size() <= 24 &&
+        data.vehicleModel is string && data.vehicleModel.size() >= 2 && data.vehicleModel.size() <= 80 &&
+        data.drivingLicenceNumber is string && data.drivingLicenceNumber.size() >= 5 && data.drivingLicenceNumber.size() <= 40 &&
+        data.drivingLicenceExpiry is string && data.drivingLicenceExpiry.size() == 10 &&
+        isValidApprovalStatus(data.approvalStatus) &&
+        (!('approvalNote' in data) || (data.approvalNote is string && data.approvalNote.size() <= 500)) &&
+        data.online is bool &&
+        (!('activeRideId' in data) || (data.activeRideId is string && data.activeRideId.size() <= 128)) &&
+        (!('currentLat' in data) || data.currentLat is number) &&
+        (!('currentLng' in data) || data.currentLng is number) &&
+        (!('currentHeading' in data) || data.currentHeading is number) &&
+        (!('locationUpdatedAt' in data) || (data.locationUpdatedAt is timestamp && data.locationUpdatedAt <= request.time)) &&
+        (!('subscriptionPlanType' in data) || data.subscriptionPlanType in ['DAILY', 'WEEKLY', 'MONTHLY']) &&
+        isValidSubscriptionStatus(data.subscriptionStatus) &&
+        (!('subscriptionStartAt' in data) || data.subscriptionStartAt is timestamp) &&
+        (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt is timestamp) &&
+        (!('subscriptionGraceUntil' in data) || data.subscriptionGraceUntil is timestamp) &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+        isValidLanguage(data.preferredLanguage) &&
+        data.notifyRideRequests is bool &&
+        data.notifySubscriptionReminders is bool &&
+        data.notifyPromotions is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDriverDocument(data, docType) {
+      return docType in ['DRIVING_LICENCE', 'VEHICLE_RC', 'INSURANCE', 'PUC', 'IDENTITY'] &&
+        data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+        data.docType == docType &&
+        data.documentNumber is string && data.documentNumber.size() >= 3 && data.documentNumber.size() <= 60 &&
+        (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20)) &&
+        data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 300 &&
+        data.storagePath.matches('^drivers/' + data.driverId + '/kyc/.*$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+        data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80 &&
+        data.verificationStatus in ['PENDING_REVIEW', 'APPROVED', 'REJECTED'] &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400)) &&
+        data.uploadedAt is timestamp && data.uploadedAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+        data.category in ['RIDE_ISSUE', 'PAYMENT_ISSUE', 'KYC_HELP', 'SUBSCRIPTION_HELP', 'SAFETY'] &&
+        (!('rideId' in data) || (data.rideId is string && data.rideId.size() <= 128)) &&
+        data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 1500 &&
+        data.status in ['OPEN', 'IN_REVIEW', 'RESOLVED'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- 1. DRIVERS PROFILE & SUBCOLLECTIONS ---
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Driver can register themselves ONLY as PENDING, offline, and with subscriptionStatus == NONE
+      allow create: if isValidId(driverId) &&
+        isOwner(driverId) &&
+        incoming().driverId == request.auth.uid &&
+        incoming().approvalStatus == 'PENDING' &&
+        incoming().online == false &&
+        incoming().subscriptionStatus == 'NONE' &&
+        !('activeRideId' in incoming()) &&
+        !('approvalNote' in incoming()) &&
+        !('subscriptionPlanType' in incoming()) &&
+        !('subscriptionStartAt' in incoming()) &&
+        !('subscriptionExpiresAt' in incoming()) &&
+        !('subscriptionGraceUntil' in incoming()) &&
+        incoming().keys().hasAll([
+          'driverId', 'phoneNumber', 'fullName', 'address', 'vehicleCategory',
+          'vehicleRegistrationNumber', 'vehicleModel', 'drivingLicenceNumber',
+          'drivingLicenceExpiry', 'approvalStatus', 'online', 'subscriptionStatus',
+          'preferredLanguage', 'notifyRideRequests', 'notifySubscriptionReminders',
+          'notifyPromotions', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'driverId', 'phoneNumber', 'fullName', 'address', 'profilePhotoPath',
+          'vehicleCategory', 'vehicleRegistrationNumber', 'vehicleModel',
+          'drivingLicenceNumber', 'drivingLicenceExpiry', 'approvalStatus',
+          'online', 'subscriptionStatus', 'fcmToken', 'preferredLanguage',
+          'notifyRideRequests', 'notifySubscriptionReminders', 'notifyPromotions',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidDriverProfile(incoming());
+
+      // Driver can update only permitted profile/vehicle/prefs/online fields.
+      // Server-authoritative fields (approvalStatus, subscription*, activeRideId) are strictly locked!
+      // Also going online == true requires APPROVED status and ACTIVE or GRACE_PERIOD subscription.
+      allow update: if isValidId(driverId) && isValidDriverProfile(incoming()) && (
+        isAdmin() || (
+          isOwner(driverId) &&
+          incoming().driverId == existing().driverId &&
+          incoming().phoneNumber == existing().phoneNumber &&
+          incoming().approvalStatus == existing().approvalStatus &&
+          incoming().subscriptionStatus == existing().subscriptionStatus &&
+          incoming().get('activeRideId', '') == existing().get('activeRideId', '') &&
+          incoming().get('subscriptionExpiresAt', null) == existing().get('subscriptionExpiresAt', null) &&
+          incoming().get('subscriptionGraceUntil', null) == existing().get('subscriptionGraceUntil', null) &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().online == false ||
+            (
+              existing().approvalStatus == 'APPROVED' &&
+              existing().subscriptionStatus in ['ACTIVE', 'GRACE_PERIOD']
+            )
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'address', 'profilePhotoPath', 'vehicleCategory',
+            'vehicleRegistrationNumber', 'vehicleModel', 'drivingLicenceNumber',
+            'drivingLicenceExpiry', 'online', 'currentLat', 'currentLng',
+            'currentHeading', 'locationUpdatedAt', 'fcmToken', 'preferredLanguage',
+            'notifyRideRequests', 'notifySubscriptionReminders', 'notifyPromotions',
+            'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if false;
+
+      // Driver KYC documents: private to owning driver & admin
+      match /documents/{docType} {
+        allow get: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
+        allow list: if isOwner(driverId) || isAdmin();
+
+        allow create: if isValidId(driverId) &&
+          isOwner(driverId) &&
+          incoming().driverId == request.auth.uid &&
+          incoming().verificationStatus == 'PENDING_REVIEW' &&
+          !('rejectionReason' in incoming()) &&
+          incoming().keys().hasAll([
+            'driverId', 'docType', 'documentNumber', 'storagePath',
+            'fileName', 'mimeType', 'verificationStatus', 'uploadedAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'driverId', 'docType', 'documentNumber', 'expiryDate', 'storagePath',
+            'fileName', 'mimeType', 'verificationStatus', 'uploadedAt', 'updatedAt'
+          ]) &&
+          isValidDriverDocument(incoming(), docType);
+
+        allow update: if isValidId(driverId) && isValidDriverDocument(incoming(), docType) && (
+          isAdmin() || (
+            isOwner(driverId) &&
+            incoming().driverId == existing().driverId &&
+            incoming().docType == existing().docType &&
+            incoming().verificationStatus == 'PENDING_REVIEW' &&
+            !('rejectionReason' in incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'documentNumber', 'expiryDate', 'storagePath', 'fileName',
+              'mimeType', 'verificationStatus', 'rejectionReason', 'uploadedAt', 'updatedAt'
+            ])
+          )
+        );
+
+        allow delete: if false;
+      }
+
+      // Ride offers dispatched by trusted Cloud Functions matching engine
+      match /rideOffers/{rideId} {
+        allow get: if isValidId(driverId) && isValidId(rideId) && (isOwner(driverId) || isAdmin());
+        allow list: if isOwner(driverId) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Driver inbox notifications
+      match /notifications/{notificationId} {
+        allow get: if isValidId(driverId) && isValidId(notificationId) && (isOwner(driverId) || isAdmin());
+        allow list: if isOwner(driverId) || isAdmin();
+        allow create, delete: if false;
+        allow update: if isValidId(driverId) && isValidId(notificationId) &&
+          isOwner(driverId) &&
+          incoming().driverId == existing().driverId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().read is bool &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+      }
+    }
+
+    // --- 2. SHARED RIDES COLLECTION (STRICTLY SERVER-AUTHORITATIVE WRITES) ---
+    match /rides/{rideId} {
+      // Only assigned driver, customer, or admin can read a ride. Never expose unassigned rides or other drivers' rides!
+      allow get: if isValidId(rideId) && isSignedIn() && (
+        existing().driverId == request.auth.uid ||
+        existing().customerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().driverId == request.auth.uid ||
+        existing().customerId == request.auth.uid ||
+        isAdmin()
+      );
+      // All ride assignment & status transitions MUST execute in Cloud Functions transactions
+      allow create, update, delete: if false;
+    }
+
+    // --- 3. SUBSCRIPTION PLANS (ADMIN-CONFIGURED, READ-ONLY TO DRIVERS) ---
+    match /subscriptionPlans/{planId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // --- 4. SUBSCRIPTION PAYMENTS (SEPARATE FROM EARNINGS, SERVER-ONLY WRITES) ---
+    match /subscriptionPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // --- 5. DRIVER EARNINGS LEDGER (SERVER-ONLY WRITES ON TRIP COMPLETION) ---
+    match /driverEarnings/{transactionId} {
+      allow get: if isValidId(transactionId) && isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // --- 6. PLATFORM CONFIG (COMMISSION DISABLED BY DEFAULT, ADMIN-ONLY WRITES) ---
+    match /platformConfig/{configId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // --- 7. SUPPORT TICKETS ---
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(ticketId) &&
+        isSignedIn() &&
+        incoming().driverId == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().keys().hasAll(['driverId', 'category', 'subject', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['driverId', 'category', 'rideId', 'subject', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        isValidSupportTicket(incoming());
+
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // --- 8. ADMINS & AUDIT LOGS (BACKEND / ADMIN SDK ONLY) ---
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

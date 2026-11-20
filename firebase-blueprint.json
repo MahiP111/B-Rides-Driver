@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "DriverProfile": {
+      "title": "DriverProfile",
+      "description": "Registered B RIDES Visakhapatnam driver profile, vehicle metadata, approval status, and server-authoritative subscription snapshot.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string", "description": "Firebase Auth UID of the driver." },
+        "phoneNumber": { "type": "string", "description": "Verified E.164 phone number (+91...)." },
+        "fullName": { "type": "string", "description": "Driver full legal name." },
+        "address": { "type": "string", "description": "Visakhapatnam residential address." },
+        "profilePhotoPath": { "type": "string", "description": "Private Firebase Storage object path for profile photo." },
+        "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
+        "vehicleRegistrationNumber": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "drivingLicenceNumber": { "type": "string" },
+        "drivingLicenceExpiry": { "type": "string", "description": "YYYY-MM-DD" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "SUSPENDED"] },
+        "approvalNote": { "type": "string" },
+        "online": { "type": "boolean" },
+        "activeRideId": { "type": "string" },
+        "currentLat": { "type": "number" },
+        "currentLng": { "type": "number" },
+        "currentHeading": { "type": "number" },
+        "locationUpdatedAt": { "type": "string", "format": "date-time" },
+        "subscriptionPlanType": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY"] },
+        "subscriptionStatus": { "type": "string", "enum": ["NONE", "ACTIVE", "GRACE_PERIOD", "EXPIRED"] },
+        "subscriptionStartAt": { "type": "string", "format": "date-time" },
+        "subscriptionExpiresAt": { "type": "string", "format": "date-time" },
+        "subscriptionGraceUntil": { "type": "string", "format": "date-time" },
+        "fcmToken": { "type": "string" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te"] },
+        "notifyRideRequests": { "type": "boolean" },
+        "notifySubscriptionReminders": { "type": "boolean" },
+        "notifyPromotions": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": [
+        "driverId",
+        "phoneNumber",
+        "fullName",
+        "address",
+        "vehicleCategory",
+        "vehicleRegistrationNumber",
+        "vehicleModel",
+        "drivingLicenceNumber",
+        "drivingLicenceExpiry",
+        "approvalStatus",
+        "online",
+        "subscriptionStatus",
+        "preferredLanguage",
+        "notifyRideRequests",
+        "notifySubscriptionReminders",
+        "notifyPromotions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DriverDocument": {
+      "title": "DriverDocument",
+      "description": "Driver KYC and vehicle compliance document metadata pointing to private Storage.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "docType": { "type": "string", "enum": ["DRIVING_LICENCE", "VEHICLE_RC", "INSURANCE", "PUC", "IDENTITY"] },
+        "documentNumber": { "type": "string" },
+        "expiryDate": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["PENDING_REVIEW", "APPROVED", "REJECTED"] },
+        "rejectionReason": { "type": "string" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "docType", "documentNumber", "storagePath", "fileName", "mimeType", "verificationStatus", "uploadedAt", "updatedAt"]
+    },
+    "RideOffer": {
+      "title": "RideOffer",
+      "description": "Matched ride request offer dispatched to a specific driver without exposing customer PII.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
+        "pickupAddress": { "type": "string" },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "dropAddress": { "type": "string" },
+        "dropLat": { "type": "number" },
+        "dropLng": { "type": "number" },
+        "estimatedDistanceKm": { "type": "number" },
+        "estimatedDurationMin": { "type": "integer" },
+        "estimatedFareInr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "EXPIRED"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rideId", "driverId", "vehicleCategory", "pickupAddress", "pickupLat", "pickupLng", "dropAddress", "dropLat", "dropLng", "estimatedDistanceKm", "estimatedDurationMin", "estimatedFareInr", "paymentMethod", "status", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "Ride": {
+      "title": "Ride",
+      "description": "Shared authoritative ride record between B RIDES Customer App and Driver App.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMaskedPhone": { "type": "string" },
+        "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
+        "pickupAddress": { "type": "string" },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "dropAddress": { "type": "string" },
+        "dropLat": { "type": "number" },
+        "dropLng": { "type": "number" },
+        "estimatedDistanceKm": { "type": "number" },
+        "actualDistanceKm": { "type": "number" },
+        "estimatedFareInr": { "type": "number" },
+        "finalFareInr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI"] },
+        "paymentCollected": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["SEARCHING", "DRIVER_ASSIGNED", "DRIVER_ARRIVED", "IN_PROGRESS", "COMPLETED", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_DRIVER", "EXPIRED"] },
+        "cancellationReason": { "type": "string" },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "arrivedAt": { "type": "string", "format": "date-time" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "vehicleCategory", "pickupAddress", "pickupLat", "pickupLng", "dropAddress", "dropLat", "dropLng", "estimatedDistanceKm", "estimatedFareInr", "paymentMethod", "paymentCollected", "status", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Admin-configured driver subscription plan.",
+      "type": "object",
+      "properties": {
+        "planType": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY"] },
+        "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
+        "title": { "type": "string" },
+        "durationDays": { "type": "integer" },
+        "priceInr": { "type": "number" },
+        "developmentDefault": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "currency": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["planType", "vehicleCategory", "title", "durationDays", "priceInr", "developmentDefault", "active", "currency", "updatedAt"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Server-verified subscription payment record kept separate from ride earnings.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "planId": { "type": "string" },
+        "planType": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY"] },
+        "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
+        "amountInr": { "type": "number" },
+        "currency": { "type": "string" },
+        "gatewayOrderId": { "type": "string" },
+        "gatewayPaymentId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "status": { "type": "string", "enum": ["CREATED", "VERIFIED_PAID", "FAILED"] },
+        "periodStartAt": { "type": "string", "format": "date-time" },
+        "periodExpiresAt": { "type": "string", "format": "date-time" },
+        "graceUntil": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "planId", "planType", "vehicleCategory", "amountInr", "currency", "gatewayOrderId", "idempotencyKey", "status", "createdAt", "updatedAt"]
+    },
+    "DriverEarning": {
+      "title": "DriverEarning",
+      "description": "Server-recorded earning transaction generated on ride completion.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "rideId": { "type": "string" },
+        "grossFareInr": { "type": "number" },
+        "commissionInr": { "type": "number" },
+        "netDriverEarningInr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI"] },
+        "rideCompletedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "rideId", "grossFareInr", "commissionInr", "netDriverEarningInr", "paymentMethod", "rideCompletedAt", "createdAt"]
+    },
+    "DriverNotification": {
+      "title": "DriverNotification",
+      "description": "Driver notification inbox entry.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["RIDE", "KYC", "SUBSCRIPTION", "SYSTEM"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "title", "body", "category", "read", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Driver issue report or support ticket.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "category": { "type": "string", "enum": ["RIDE_ISSUE", "PAYMENT_ISSUE", "KYC_HELP", "SUBSCRIPTION_HELP", "SAFETY"] },
+        "rideId": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "RESOLVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "category", "subject", "description", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverProfile" },
+      "description": "Private driver profile and status."
+    },
+    "/drivers/{driverId}/documents/{docType}": {
+      "schema": { "$ref": "#/entities/DriverDocument" },
+      "description": "Driver KYC documents."
+    },
+    "/drivers/{driverId}/rideOffers/{rideId}": {
+      "schema": { "$ref": "#/entities/RideOffer" },
+      "description": "Matched ride offers for the driver."
+    },
+    "/drivers/{driverId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/DriverNotification" },
+      "description": "Driver inbox notifications."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/Ride" },
+      "description": "Shared authoritative ride documents."
+    },
+    "/subscriptionPlans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Admin-configured subscription plans."
+    },
+    "/subscriptionPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "Driver subscription payment history."
+    },
+    "/driverEarnings/{transactionId}": {
+      "schema": { "$ref": "#/entities/DriverEarning" },
+      "description": "Driver completed ride financial ledger."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Driver support and issue tickets."
+    }
+  }
+}
