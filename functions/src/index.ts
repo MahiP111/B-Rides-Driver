@@ -9,6 +9,7 @@ admin.initializeApp();
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "ai-studio-android-bridesdr-c949f129-0eb2-421f-be9f-99dbcb91e889";
 const db = getFirestore(admin.app(), DATABASE_ID);
 const REGION = "asia-south1"; // Mumbai — lowest latency for Visakhapatnam, India
+const ENFORCE_APP_CHECK = process.env.ENFORCE_APP_CHECK === "true";
 
 const DEV_DAILY_DEFAULTS: Record<string, { vehicleCategory: string; priceInr: number }> = {
   DEV_DAILY_BIKE_TAXI: { vehicleCategory: "BIKE_TAXI", priceInr: 18 },
@@ -51,7 +52,7 @@ function requireAuthUid(request: { auth?: { uid: string } }): string {
  * Never allows client-side self-assignment or conflicting concurrent rides.
  */
 export const acceptRideOffer = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId, idempotencyKey } = request.data as { rideId?: string; idempotencyKey?: string };
@@ -137,7 +138,7 @@ export const acceptRideOffer = onCall(
 );
 
 export const rejectRideOffer = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId } = request.data as { rideId?: string };
@@ -158,7 +159,7 @@ export const rejectRideOffer = onCall(
 );
 
 export const markDriverArrived = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId } = request.data as { rideId?: string };
@@ -192,7 +193,7 @@ export const markDriverArrived = onCall(
  * Validates customer 4-digit ride start OTP server-side before starting trip.
  */
 export const startRideTrip = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId, startOtp } = request.data as { rideId?: string; startOtp?: string };
@@ -239,7 +240,7 @@ export const startRideTrip = onCall(
  * Explicitly permits an already active ride to finish even if subscription expired mid-trip.
  */
 export const completeRideTrip = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId, actualDistanceKm, paymentCollected, idempotencyKey } = request.data as {
@@ -314,7 +315,7 @@ export const completeRideTrip = onCall(
 );
 
 export const cancelActiveRide = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { rideId, reason } = request.data as { rideId?: string; reason?: string };
@@ -504,7 +505,7 @@ async function activateVerifiedSubscription(
  * Weekly and monthly plans must be configured by admin in `subscriptionPlans`.
  */
 export const createSubscriptionOrder = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { planId, idempotencyKey } = request.data as { planId?: string; idempotencyKey?: string };
@@ -633,7 +634,7 @@ export const createSubscriptionOrder = onCall(
  * Never activates subscription from client-side claims alone.
  */
 export const verifySubscriptionPayment = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const driverId = requireAuthUid(request);
     const { paymentId, gatewayOrderId, gatewayPaymentId, gatewaySignature } = request.data as {
@@ -789,7 +790,7 @@ export const enforceSubscriptionGraceExpiry = onSchedule(
  * Admin-only KYC & driver approval action with immutable audit logging.
  */
 export const adminReviewDriver = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const adminId = requireAuthUid(request);
     const adminSnap = await db.collection("admins").doc(adminId).get();
@@ -844,7 +845,7 @@ export const adminReviewDriver = onCall(
  * Approving marks the payment VERIFIED_PAID and activates the driver's subscription with IST midnight grace.
  */
 export const adminApproveSubscriptionPayment = onCall(
-  { region: REGION, enforceAppCheck: true },
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
   async (request) => {
     const adminId = requireAuthUid(request);
     const adminSnap = await db.collection("admins").doc(adminId).get();

@@ -7,7 +7,6 @@ import android.os.Build
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
 class BRidesDriverApp : Application() {
@@ -25,10 +24,8 @@ class BRidesDriverApp : Application() {
       return
     }
     try {
-      val appCheck = FirebaseAppCheck.getInstance()
-      if (BuildConfig.DEBUG) {
-        appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
-      } else {
+      if (!BuildConfig.DEBUG) {
+        val appCheck = FirebaseAppCheck.getInstance()
         appCheck.installAppCheckProviderFactory(PlayIntegrityAppCheckProviderFactory.getInstance())
       }
     } catch (e: Exception) {
