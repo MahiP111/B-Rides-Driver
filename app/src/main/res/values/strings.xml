@@ -17,6 +17,8 @@
     <string name="change_phone_cta">Change Number</string>
     <string name="otp_label">6-Digit OTP</string>
     <string name="otp_sent_message">OTP sent to %1$s</string>
+    <string name="or_divider_label">OR</string>
+    <string name="sign_in_with_google_cta">Sign in with Google</string>
     <string name="language_english">English</string>
     <string name="language_telugu">తెలుగు</string>
 

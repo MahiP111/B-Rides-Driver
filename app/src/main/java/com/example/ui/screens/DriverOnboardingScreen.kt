@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
 import com.example.R
@@ -69,12 +71,14 @@ import com.example.ui.viewmodel.DriverActionFeedback
 @Composable
 fun DriverOnboardingScreen(
   phoneNumber: String,
+  initialDisplayName: String = "",
   localizedContext: Context,
   currentLanguage: String,
   onLanguageChanged: (String) -> Unit,
   feedback: DriverActionFeedback,
   onSubmitProfile: (
     fullName: String,
+    phoneNumber: String,
     address: String,
     vehicleCategory: VehicleCategory,
     vehicleReg: String,
@@ -85,7 +89,8 @@ fun DriverOnboardingScreen(
   ) -> Unit,
   onLogout: () -> Unit
 ) {
-  var fullName by remember { mutableStateOf("") }
+  var fullName by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
+  var manualPhoneDigits by remember { mutableStateOf("") }
   var address by remember { mutableStateOf("") }
   var selectedCategory by remember { mutableStateOf(VehicleCategory.AUTO_RICKSHAW) }
   var vehicleReg by remember { mutableStateOf("") }
@@ -166,13 +171,29 @@ fun DriverOnboardingScreen(
             }
           }
           Column {
-            Text(text = "Verified Mobile: $phoneNumber", style = MaterialTheme.typography.labelLarge)
+            Text(
+              text = if (phoneNumber.isNotBlank()) "Verified Mobile: $phoneNumber" else "Signed in with Google",
+              style = MaterialTheme.typography.labelLarge
+            )
             Text(
               text = "Tap avatar to select a driver profile photo",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
+        }
+
+        if (phoneNumber.isBlank()) {
+          OutlinedTextField(
+            value = manualPhoneDigits,
+            onValueChange = { manualPhoneDigits = it.filter { ch -> ch.isDigit() }.take(10); validationError = null },
+            label = { Text(localizedContext.getString(R.string.phone_number_label)) },
+            placeholder = { Text(localizedContext.getString(R.string.phone_number_hint)) },
+            prefix = { Text("+91 ", fontWeight = FontWeight.SemiBold) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            modifier = Modifier.fillMaxWidth().testTag("onboarding_phone_input")
+          )
         }
 
         OutlinedTextField(
@@ -292,7 +313,10 @@ fun DriverOnboardingScreen(
         Button(
           onClick = {
             val dateRegex = Regex("""^\d{4}-\d{2}-\d{2}$""")
+            val resolvedPhone = if (phoneNumber.isNotBlank()) phoneNumber else "+91$manualPhoneDigits"
             when {
+              phoneNumber.isBlank() && manualPhoneDigits.length != 10 ->
+                validationError = "Enter a valid 10-digit Indian mobile number."
               fullName.trim().length < 2 -> validationError = "Enter your full legal name."
               address.trim().length < 5 -> validationError = "Enter your Visakhapatnam residential address."
               vehicleReg.trim().length < 4 -> validationError = "Enter a valid vehicle registration number."
@@ -301,6 +325,7 @@ fun DriverOnboardingScreen(
               !dateRegex.matches(dlExpiry.trim()) -> validationError = "Licence expiry must be YYYY-MM-DD."
               else -> onSubmitProfile(
                 fullName,
+                resolvedPhone,
                 address,
                 selectedCategory,
                 vehicleReg,

@@ -142,6 +142,7 @@ fun BRidesDriverRoot() {
 
       AuthenticatedDriverShell(
         phoneNumber = user.phoneNumber ?: "",
+        displayName = user.displayName ?: "",
         viewModel = sessionViewModel,
         localizedContext = localizedContext,
         currentLanguage = prefs.languageCode,
@@ -161,6 +162,7 @@ private data class NavItemSpec<T : Any>(
 @Composable
 private fun AuthenticatedDriverShell(
   phoneNumber: String,
+  displayName: String,
   viewModel: DriverSessionViewModel,
   localizedContext: Context,
   currentLanguage: String,
@@ -198,14 +200,15 @@ private fun AuthenticatedDriverShell(
       if (profile == null) {
         DriverOnboardingScreen(
           phoneNumber = phoneNumber,
+          initialDisplayName = displayName,
           localizedContext = localizedContext,
           currentLanguage = currentLanguage,
           onLanguageChanged = viewModel::setLanguage,
           feedback = feedback,
-          onSubmitProfile = { fullName, addr, cat, reg, model, dl, exp, photo ->
+          onSubmitProfile = { fullName, resolvedPhone, addr, cat, reg, model, dl, exp, photo ->
             viewModel.createProfile(
               fullName = fullName,
-              phoneNumber = phoneNumber.ifBlank { "+910000000000" },
+              phoneNumber = resolvedPhone,
               address = addr,
               vehicleCategory = cat,
               vehicleRegistrationNumber = reg,

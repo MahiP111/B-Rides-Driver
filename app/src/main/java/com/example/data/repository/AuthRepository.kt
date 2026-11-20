@@ -3,11 +3,22 @@ package com.example.data.repository
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.R
 import com.example.core.FirebaseServices
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -31,6 +42,12 @@ sealed interface PhoneOtpResult {
   data class Failed(val message: String) : PhoneOtpResult
 }
 
+sealed interface GoogleSignInOutcome {
+  data class Success(val user: FirebaseUser) : GoogleSignInOutcome
+  data object Cancelled : GoogleSignInOutcome
+  data class Failed(val message: String) : GoogleSignInOutcome
+}
+
 class AuthRepository(private val context: Context) {
 
   private fun isFirebaseAvailable(): Boolean =
@@ -51,6 +68,58 @@ class AuthRepository(private val context: Context) {
   fun currentUser(): FirebaseUser? {
     if (!isFirebaseAvailable()) return null
     return FirebaseServices.auth().currentUser
+  }
+
+  /**
+   * Interactive Google Sign-In via Jetpack Credential Manager (`GetSignInWithGoogleOption`).
+   * Uses one credential option per `GetCredentialRequest` for Android 16 (API 36) reliability,
+   * and provides an instant sign-in path that is unaffected by Phone Auth SMS rate limits.
+   */
+  suspend fun signInWithGoogle(activity: Activity): GoogleSignInOutcome {
+    if (!isFirebaseAvailable()) {
+      return GoogleSignInOutcome.Failed("Firebase project is not configured. Add app/google-services.json first.")
+    }
+    val clientId = try {
+      context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+      return GoogleSignInOutcome.Failed(
+        "Google Sign-In configuration missing: default_web_client_id not found in google-services.json."
+      )
+    }
+    if (clientId.isBlank()) {
+      return GoogleSignInOutcome.Failed("Google Sign-In Web Client ID is empty.")
+    }
+
+    val credentialManager = CredentialManager.create(activity)
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+      .addCredentialOption(signInOption)
+      .build()
+
+    return try {
+      val credential = credentialManager.getCredential(activity, request).credential
+      if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        val authResult = FirebaseServices.auth()
+          .signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+          .await()
+        val user = authResult.user
+          ?: return GoogleSignInOutcome.Failed("Google Sign-In completed without an active session.")
+        GoogleSignInOutcome.Success(user)
+      } else {
+        GoogleSignInOutcome.Failed("Unexpected credential type returned by Google Sign-In.")
+      }
+    } catch (e: GetCredentialCancellationException) {
+      Log.w(AUTH_LOG_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+      GoogleSignInOutcome.Cancelled
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(AUTH_LOG_TAG, "Google Sign-In failed", e)
+      GoogleSignInOutcome.Failed(
+        e.localizedMessage ?: "Google Sign-In failed. Ensure Google Sign-In is enabled in Firebase Console."
+      )
+    }
   }
 
   fun sendPhoneOtp(
@@ -79,7 +148,17 @@ class AuthRepository(private val context: Context) {
 
       override fun onVerificationFailed(e: FirebaseException) {
         Log.e(TAG, "Phone OTP verification failed", e)
-        onResult(PhoneOtpResult.Failed(e.localizedMessage ?: "Failed to send OTP."))
+        val rawMessage = e.localizedMessage.orEmpty()
+        val friendly = if (
+          e is FirebaseTooManyRequestsException ||
+          rawMessage.contains("unusual activity", ignoreCase = true) ||
+          rawMessage.contains("blocked all requests", ignoreCase = true)
+        ) {
+          "Firebase temporarily rate-limited SMS OTP on this device due to repeated attempts. Tap 'Sign in with Google' below to sign in right away, or try SMS again later."
+        } else {
+          rawMessage.ifBlank { "Failed to send OTP." }
+        }
+        onResult(PhoneOtpResult.Failed(friendly))
       }
 
       override fun onCodeSent(
@@ -125,6 +204,12 @@ class AuthRepository(private val context: Context) {
         onPreSignOutCleanup()
       } catch (e: Exception) {
         Log.w(TAG, "Pre-signout cleanup warning: ${e.message}")
+      }
+      try {
+        CredentialManager.create(context.applicationContext)
+          .clearCredentialState(ClearCredentialStateRequest())
+      } catch (e: Exception) {
+        Log.w(AUTH_LOG_TAG, "Failed to clear credential state: ${e.message}")
       } finally {
         if (isFirebaseAvailable()) {
           FirebaseServices.auth().signOut()
@@ -135,5 +220,6 @@ class AuthRepository(private val context: Context) {
 
   companion object {
     private const val TAG = "AuthRepository"
+    private const val AUTH_LOG_TAG = "Auth"
   }
 }

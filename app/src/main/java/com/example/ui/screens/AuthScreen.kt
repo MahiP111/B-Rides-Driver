@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Sms
@@ -33,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -243,7 +245,7 @@ fun AuthScreen(
                 onClick = {
                   if (activity != null) viewModel.sendOtp(activity, isResend = false)
                 },
-                enabled = !uiState.isLoading && uiState.phoneDigits.length == 10 && firebaseConfigStatus.isFirebaseInitialized,
+                enabled = !uiState.isLoading && !uiState.isGoogleSigningIn && uiState.phoneDigits.length == 10 && firebaseConfigStatus.isFirebaseInitialized,
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(52.dp)
@@ -313,11 +315,56 @@ fun AuthScreen(
                   onClick = {
                     if (activity != null) viewModel.sendOtp(activity, isResend = true)
                   },
-                  enabled = !uiState.isLoading,
+                  enabled = !uiState.isLoading && uiState.resendCooldownSeconds == 0,
                   modifier = Modifier.testTag("resend_otp_button")
                 ) {
-                  Text(localizedContext.getString(R.string.resend_otp_cta))
+                  Text(
+                    if (uiState.resendCooldownSeconds > 0) {
+                      "${localizedContext.getString(R.string.resend_otp_cta)} (${uiState.resendCooldownSeconds}s)"
+                    } else {
+                      localizedContext.getString(R.string.resend_otp_cta)
+                    }
+                  )
                 }
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              HorizontalDivider(modifier = Modifier.weight(1f))
+              Text(
+                text = localizedContext.getString(R.string.or_divider_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+              HorizontalDivider(modifier = Modifier.weight(1f))
+            }
+
+            OutlinedButton(
+              onClick = {
+                if (activity != null) viewModel.signInWithGoogle(activity)
+              },
+              enabled = !uiState.isLoading && !uiState.isGoogleSigningIn && firebaseConfigStatus.isFirebaseInitialized,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("google_sign_in_button")
+            ) {
+              if (uiState.isGoogleSigningIn) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(20.dp),
+                  strokeWidth = 2.dp
+                )
+              } else {
+                Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = localizedContext.getString(R.string.sign_in_with_google_cta),
+                  fontWeight = FontWeight.SemiBold
+                )
               }
             }
 
