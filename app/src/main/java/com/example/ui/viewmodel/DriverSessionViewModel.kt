@@ -20,6 +20,7 @@ import com.example.domain.model.DriverEligibility
 import com.example.domain.model.DriverNotification
 import com.example.domain.model.DriverProfile
 import com.example.domain.model.KycDocType
+import com.example.domain.model.PaymentUpiConfig
 import com.example.domain.model.Ride
 import com.example.domain.model.RideOffer
 import com.example.domain.model.SubscriptionPayment
@@ -162,8 +163,18 @@ class DriverSessionViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
   val commissionConfig: StateFlow<CommissionConfig> = subEarningsRepository.observeCommissionConfig()
-    .catch { emit(CommissionConfig(enabled = false, ratePercent = 0.0)) }
+    .catch { err ->
+      if (isPureCancellation(err)) throw err
+      emit(CommissionConfig(enabled = false, ratePercent = 0.0))
+    }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CommissionConfig())
+
+  val paymentUpiConfig: StateFlow<PaymentUpiConfig> = subEarningsRepository.observePaymentUpiConfig()
+    .catch { err ->
+      if (isPureCancellation(err)) throw err
+      emit(PaymentUpiConfig())
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PaymentUpiConfig())
 
   val notifications: StateFlow<List<DriverNotification>> = driverRepository.observeNotifications(currentUserId)
     .catch { err ->
@@ -336,6 +347,12 @@ class DriverSessionViewModel(
             it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Failed to create payment order.")
           }
         }
+    }
+  }
+
+  fun submitManualUpiPayment(plan: SubscriptionPlan, utrReference: String) {
+    runAction("UPI payment submitted (UTR: ${utrReference.trim().uppercase()}). Pending admin verification.") {
+      subEarningsRepository.submitManualUpiSubscriptionPayment(plan, utrReference).map { Unit }
     }
   }
 

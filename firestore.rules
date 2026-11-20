@@ -108,6 +108,24 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidManualSubscriptionPayment(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+        data.planId is string && data.planId.size() >= 3 && data.planId.size() <= 128 &&
+        data.planId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.planType in ['DAILY', 'WEEKLY', 'MONTHLY'] &&
+        isValidVehicleCategory(data.vehicleCategory) &&
+        data.amountInr is number && data.amountInr > 0 && data.amountInr <= 50000 &&
+        data.currency == 'INR' &&
+        data.paymentMode == 'UPI_MANUAL' &&
+        data.gatewayOrderId is string && data.gatewayOrderId.size() >= 4 && data.gatewayOrderId.size() <= 80 &&
+        data.upiTransactionRef is string && data.upiTransactionRef.size() >= 8 && data.upiTransactionRef.size() <= 32 &&
+        data.upiTransactionRef.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 80 &&
+        data.status == 'PENDING_VERIFICATION' &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- 1. DRIVERS PROFILE & SUBCOLLECTIONS ---
     match /drivers/{driverId} {
       allow get: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
@@ -259,11 +277,30 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // --- 4. SUBSCRIPTION PAYMENTS (SEPARATE FROM EARNINGS, SERVER-ONLY WRITES) ---
+    // --- 4. SUBSCRIPTION PAYMENTS (SEPARATE FROM EARNINGS) ---
+    // Drivers may create PENDING_VERIFICATION manual UPI payment proofs for their own vehicle category.
+    // Only trusted admins / Cloud Functions can verify, approve, or activate subscriptions.
     match /subscriptionPayments/{paymentId} {
       allow get: if isValidId(paymentId) && isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().driverId == request.auth.uid || isAdmin());
-      allow create, update, delete: if false;
+      allow create: if isValidId(paymentId) &&
+        isSignedIn() &&
+        incoming().driverId == request.auth.uid &&
+        incoming().keys().hasAll([
+          'driverId', 'planId', 'planType', 'vehicleCategory', 'amountInr', 'currency',
+          'paymentMode', 'gatewayOrderId', 'upiTransactionRef', 'idempotencyKey',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'driverId', 'planId', 'planType', 'vehicleCategory', 'amountInr', 'currency',
+          'paymentMode', 'gatewayOrderId', 'upiTransactionRef', 'idempotencyKey',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidManualSubscriptionPayment(incoming()) &&
+        exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.vehicleCategory == incoming().vehicleCategory;
+      allow update: if isAdmin();
+      allow delete: if false;
     }
 
     // --- 5. DRIVER EARNINGS LEDGER (SERVER-ONLY WRITES ON TRIP COMPLETION) ---

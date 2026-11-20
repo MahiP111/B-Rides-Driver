@@ -254,6 +254,7 @@ private fun DriverMainWorkspace(
   val subscriptionPlans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
   val subscriptionPayments by viewModel.subscriptionPayments.collectAsStateWithLifecycle()
   val commissionConfig by viewModel.commissionConfig.collectAsStateWithLifecycle()
+  val paymentUpiConfig by viewModel.paymentUpiConfig.collectAsStateWithLifecycle()
   val notifications by viewModel.notifications.collectAsStateWithLifecycle()
   val currentGps by viewModel.currentGps.collectAsStateWithLifecycle()
   val nowEpochSeconds by viewModel.currentEpochSeconds.collectAsStateWithLifecycle()
@@ -372,8 +373,10 @@ private fun DriverMainWorkspace(
                 localizedContext = localizedContext,
                 plans = subscriptionPlans,
                 paymentsState = subscriptionPayments,
+                paymentUpiConfig = paymentUpiConfig,
                 feedback = feedback,
                 onCreateOrder = viewModel::createSubscriptionOrder,
+                onSubmitManualUpiPayment = viewModel::submitManualUpiPayment,
                 onVerifyGatewayPayment = viewModel::verifySubscriptionPayment,
                 onDismissPendingOrder = viewModel::clearPendingGatewayOrder
               )

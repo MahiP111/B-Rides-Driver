@@ -267,3 +267,69 @@ test("Support ticket creation succeeds with OPEN status and blocks tampering", a
     driverA.collection("supportTickets").doc("ticket_1").update({ status: "RESOLVED" })
   );
 });
+
+test("Driver can submit PENDING_VERIFICATION manual UPI subscription payment but cannot self-verify or forge category", async () => {
+  const now = new Date(Date.now() - 2000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("drivers").doc(DRIVER_A).set(validDriverCreatePayload(DRIVER_A));
+  });
+
+  const driverA = testEnv.authenticatedContext(DRIVER_A).firestore();
+  const driverB = testEnv.authenticatedContext(DRIVER_B).firestore();
+
+  const validManualPayment = {
+    driverId: DRIVER_A,
+    planId: "DEV_DAILY_AUTO_RICKSHAW",
+    planType: "DAILY",
+    vehicleCategory: "AUTO_RICKSHAW",
+    amountInr: 27,
+    currency: "INR",
+    paymentMode: "UPI_MANUAL",
+    gatewayOrderId: "UPI_1732091234567",
+    upiTransactionRef: "432198765432",
+    idempotencyKey: "abcdef1234567890abcd",
+    status: "PENDING_VERIFICATION",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Valid manual UPI proof succeeds
+  await assertSucceeds(
+    driverA.collection("subscriptionPayments").doc("upi_pay_001").set(validManualPayment)
+  );
+
+  // Driver A can query own subscriptionPayments (matches Kotlin single-field query)
+  await assertSucceeds(
+    driverA.collection("subscriptionPayments").where("driverId", "==", DRIVER_A).get()
+  );
+
+  // Driver A cannot forge VERIFIED_PAID on create
+  await assertFails(
+    driverA.collection("subscriptionPayments").doc("upi_pay_forged").set({
+      ...validManualPayment,
+      status: "VERIFIED_PAID",
+    })
+  );
+
+  // Driver A cannot submit a payment for another vehicle category (BIKE_TAXI != AUTO_RICKSHAW)
+  await assertFails(
+    driverA.collection("subscriptionPayments").doc("upi_pay_wrong_cat").set({
+      ...validManualPayment,
+      planId: "DEV_DAILY_BIKE_TAXI",
+      vehicleCategory: "BIKE_TAXI",
+      amountInr: 18,
+    })
+  );
+
+  // Driver A cannot update own payment to VERIFIED_PAID
+  await assertFails(
+    driverA.collection("subscriptionPayments").doc("upi_pay_001").update({
+      status: "VERIFIED_PAID",
+    })
+  );
+
+  // Driver B cannot read Driver A's payment
+  await assertFails(
+    driverB.collection("subscriptionPayments").doc("upi_pay_001").get()
+  );
+});

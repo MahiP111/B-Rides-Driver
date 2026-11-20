@@ -1,11 +1,19 @@
 import * as crypto from "crypto";
 import * as admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
 admin.initializeApp();
-const db = admin.firestore();
+const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "ai-studio-android-bridesdr-c949f129-0eb2-421f-be9f-99dbcb91e889";
+const db = getFirestore(admin.app(), DATABASE_ID);
 const REGION = "asia-south1"; // Mumbai — lowest latency for Visakhapatnam, India
+
+const DEV_DAILY_DEFAULTS: Record<string, { vehicleCategory: string; priceInr: number }> = {
+  DEV_DAILY_BIKE_TAXI: { vehicleCategory: "BIKE_TAXI", priceInr: 18 },
+  DEV_DAILY_AUTO_RICKSHAW: { vehicleCategory: "AUTO_RICKSHAW", priceInr: 27 },
+  DEV_DAILY_CAR_TAXI: { vehicleCategory: "CAR_TAXI", priceInr: 45 },
+};
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -363,10 +371,25 @@ export const createSubscriptionOrder = onCall(
     ]);
 
     if (!driverSnap.exists) throw new HttpsError("failed-precondition", "Driver profile not found.");
-    if (!planSnap.exists) throw new HttpsError("not-found", "Subscription plan not found.");
 
     const driver = driverSnap.data()!;
-    const plan = planSnap.data()!;
+    let plan: FirebaseFirestore.DocumentData;
+    if (planSnap.exists) {
+      plan = planSnap.data()!;
+    } else if (DEV_DAILY_DEFAULTS[planId]) {
+      const devDef = DEV_DAILY_DEFAULTS[planId];
+      plan = {
+        planType: "DAILY",
+        vehicleCategory: devDef.vehicleCategory,
+        durationDays: 1,
+        priceInr: devDef.priceInr,
+        developmentDefault: true,
+        active: true,
+        currency: "INR",
+      };
+    } else {
+      throw new HttpsError("not-found", "Subscription plan not found.");
+    }
 
     if (!plan.active || typeof plan.priceInr !== "number" || plan.priceInr <= 0) {
       throw new HttpsError("failed-precondition", "Plan is not active or admin pricing is not configured.");
@@ -397,6 +420,7 @@ export const createSubscriptionOrder = onCall(
       vehicleCategory: plan.vehicleCategory,
       amountInr: plan.priceInr,
       currency: "INR",
+      paymentMode: "GATEWAY",
       gatewayOrderId,
       idempotencyKey,
       status: "CREATED",
@@ -592,5 +616,105 @@ export const adminReviewDriver = onCall(
     });
 
     return { driverId, approvalStatus };
+  }
+);
+
+/**
+ * Admin-only verification for driver-submitted manual UPI UTR subscription payments.
+ * Approving marks the payment VERIFIED_PAID and activates the driver's subscription with IST midnight grace.
+ */
+export const adminApproveSubscriptionPayment = onCall(
+  { region: REGION, enforceAppCheck: true },
+  async (request) => {
+    const adminId = requireAuthUid(request);
+    const adminSnap = await db.collection("admins").doc(adminId).get();
+    if (!adminSnap.exists) {
+      throw new HttpsError("permission-denied", "Admin privileges required.");
+    }
+
+    const { paymentId, approve, rejectionReason } = request.data as {
+      paymentId?: string;
+      approve?: boolean;
+      rejectionReason?: string;
+    };
+    if (!paymentId || typeof approve !== "boolean") {
+      throw new HttpsError("invalid-argument", "paymentId and approve (boolean) are required.");
+    }
+
+    const paymentRef = db.collection("subscriptionPayments").doc(paymentId);
+    const auditRef = db.collection("auditLogs").doc();
+
+    return db.runTransaction(async (tx) => {
+      const paySnap = await tx.get(paymentRef);
+      if (!paySnap.exists) throw new HttpsError("not-found", "Subscription payment not found.");
+      const pay = paySnap.data()!;
+      if (pay.status === "VERIFIED_PAID") {
+        return { paymentId, status: "VERIFIED_PAID" };
+      }
+
+      const now = admin.firestore.Timestamp.now();
+      if (!approve) {
+        tx.update(paymentRef, {
+          status: "REJECTED",
+          rejectionReason: (rejectionReason || "UTR verification failed").slice(0, 240),
+          updatedAt: now,
+        });
+        tx.set(auditRef, {
+          action: "SUBSCRIPTION_PAYMENT_REJECTED",
+          actorAdminId: adminId,
+          targetDriverId: pay.driverId,
+          paymentId,
+          note: rejectionReason ?? "",
+          createdAt: now,
+        });
+        return { paymentId, status: "REJECTED" };
+      }
+
+      const driverRef = db.collection("drivers").doc(pay.driverId);
+      const [drvSnap, planSnap] = await Promise.all([
+        tx.get(driverRef),
+        tx.get(db.collection("subscriptionPlans").doc(pay.planId)),
+      ]);
+      if (!drvSnap.exists) throw new HttpsError("not-found", "Driver profile not found.");
+
+      const fallbackDays = pay.planType === "MONTHLY" ? 30 : pay.planType === "WEEKLY" ? 7 : 1;
+      const durationDays = Number(planSnap.data()?.durationDays ?? fallbackDays);
+      const existingGrace = drvSnap.data()?.subscriptionGraceUntil as admin.firestore.Timestamp | undefined;
+      const baseStartMs = existingGrace && existingGrace.toMillis() > now.toMillis()
+        ? existingGrace.toMillis()
+        : now.toMillis();
+
+      const periodStartAt = admin.firestore.Timestamp.fromMillis(baseStartMs);
+      const expiryDate = new Date(baseStartMs + durationDays * 24 * 60 * 60 * 1000);
+      const periodExpiresAt = admin.firestore.Timestamp.fromDate(expiryDate);
+      const graceUntil = computeIstGraceEnd(expiryDate);
+
+      tx.update(paymentRef, {
+        status: "VERIFIED_PAID",
+        periodStartAt,
+        periodExpiresAt,
+        graceUntil,
+        updatedAt: now,
+      });
+      tx.update(driverRef, {
+        subscriptionPlanType: pay.planType,
+        subscriptionStatus: "ACTIVE",
+        subscriptionStartAt: periodStartAt,
+        subscriptionExpiresAt: periodExpiresAt,
+        subscriptionGraceUntil: graceUntil,
+        updatedAt: now,
+      });
+      tx.set(auditRef, {
+        action: "SUBSCRIPTION_PAYMENT_APPROVED",
+        actorAdminId: adminId,
+        targetDriverId: pay.driverId,
+        paymentId,
+        planType: pay.planType,
+        amountInr: pay.amountInr,
+        createdAt: now,
+      });
+
+      return { paymentId, status: "VERIFIED_PAID", periodExpiresAt, graceUntil };
+    });
   }
 );

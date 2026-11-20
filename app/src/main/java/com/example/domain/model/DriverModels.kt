@@ -316,8 +316,11 @@ data class SubscriptionPayment(
   val vehicleCategory: String = VehicleCategory.AUTO_RICKSHAW.name,
   val amountInr: Double = 0.0,
   val currency: String = "INR",
+  val paymentMode: String = "GATEWAY",
   val gatewayOrderId: String = "",
   val gatewayPaymentId: String? = null,
+  val upiTransactionRef: String? = null,
+  val rejectionReason: String? = null,
   val idempotencyKey: String = "",
   val status: String = "CREATED",
   val periodStartAt: Timestamp? = null,
@@ -325,6 +328,14 @@ data class SubscriptionPayment(
   val graceUntil: Timestamp? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PaymentUpiConfig(
+  val upiVpa: String = "",
+  val merchantName: String = "B RIDES Visakhapatnam",
+  val gatewayEnabled: Boolean = false
 )
 
 @Keep
@@ -386,4 +397,18 @@ object DevelopmentSubscriptionDefaults {
     VehicleCategory.AUTO_RICKSHAW -> 27.0
     VehicleCategory.CAR_TAXI -> 45.0
   }
+
+  fun devDailyPlanId(category: VehicleCategory): String = "DEV_DAILY_${category.name}"
+
+  fun devDailyPlan(category: VehicleCategory): SubscriptionPlan = SubscriptionPlan(
+    id = devDailyPlanId(category),
+    planType = SubscriptionPlanType.DAILY.name,
+    vehicleCategory = category.name,
+    title = "Daily Plan (Dev Default)",
+    durationDays = 1L,
+    priceInr = dailyDefaultPriceInr(category),
+    developmentDefault = true,
+    active = true,
+    currency = "INR"
+  )
 }

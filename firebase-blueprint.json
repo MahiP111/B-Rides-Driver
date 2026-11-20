@@ -154,7 +154,7 @@
     },
     "SubscriptionPayment": {
       "title": "SubscriptionPayment",
-      "description": "Server-verified subscription payment record kept separate from ride earnings.",
+      "description": "Subscription payment record (server gateway or driver-submitted manual UPI UTR proof) kept separate from ride earnings.",
       "type": "object",
       "properties": {
         "driverId": { "type": "string" },
@@ -163,10 +163,13 @@
         "vehicleCategory": { "type": "string", "enum": ["BIKE_TAXI", "AUTO_RICKSHAW", "CAR_TAXI"] },
         "amountInr": { "type": "number" },
         "currency": { "type": "string" },
+        "paymentMode": { "type": "string", "enum": ["GATEWAY", "UPI_MANUAL"] },
         "gatewayOrderId": { "type": "string" },
         "gatewayPaymentId": { "type": "string" },
+        "upiTransactionRef": { "type": "string" },
+        "rejectionReason": { "type": "string" },
         "idempotencyKey": { "type": "string" },
-        "status": { "type": "string", "enum": ["CREATED", "VERIFIED_PAID", "FAILED"] },
+        "status": { "type": "string", "enum": ["CREATED", "PENDING_VERIFICATION", "VERIFIED_PAID", "REJECTED", "FAILED"] },
         "periodStartAt": { "type": "string", "format": "date-time" },
         "periodExpiresAt": { "type": "string", "format": "date-time" },
         "graceUntil": { "type": "string", "format": "date-time" },
