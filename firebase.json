@@ -2,9 +2,13 @@
   "firestore": [
     {
       "database": "ai-studio-android-bridesdr-c949f129-0eb2-421f-be9f-99dbcb91e889",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
+  "storage": {
+    "rules": "storage.rules"
+  },
   "functions": [
     {
       "source": "functions",

@@ -122,6 +122,43 @@ test("Approved driver with ACTIVE subscription can go online; cross-driver acces
     })
   );
 
+  // Approved/subscribed driver cannot switch vehicleCategory to bypass tier pricing
+  await assertFails(
+    driverA.collection("drivers").doc(DRIVER_A).update({
+      vehicleCategory: "CAR_TAXI",
+      updatedAt: now,
+    })
+  );
+
+  // Approved/subscribed driver can still update permitted details when keeping vehicleCategory unchanged
+  await assertSucceeds(
+    driverA.collection("drivers").doc(DRIVER_A).update({
+      fullName: "Ravi Kumar K",
+      vehicleCategory: "AUTO_RICKSHAW",
+      updatedAt: now,
+    })
+  );
+
+  // Reject out-of-range GPS coordinates
+  await assertFails(
+    driverA.collection("drivers").doc(DRIVER_A).update({
+      currentLat: 95.0,
+      currentLng: 83.2185,
+      updatedAt: now,
+    })
+  );
+
+  // Pending & unsubscribed driver B can update vehicleCategory before approval/subscription
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("drivers").doc(DRIVER_B).set(validDriverCreatePayload(DRIVER_B));
+  });
+  await assertSucceeds(
+    driverB.collection("drivers").doc(DRIVER_B).update({
+      vehicleCategory: "BIKE_TAXI",
+      updatedAt: now,
+    })
+  );
+
   // Driver B cannot read or update Driver A
   await assertFails(driverB.collection("drivers").doc(DRIVER_A).get());
   await assertFails(driverB.collection("drivers").doc(DRIVER_A).update({ fullName: "Hijack" }));
@@ -230,9 +267,17 @@ test("Rides, earnings, and subscription payments are server-write-only and drive
   const driverA = testEnv.authenticatedContext(DRIVER_A).firestore();
   const driverB = testEnv.authenticatedContext(DRIVER_B).firestore();
 
-  // Driver A can query own rides & earnings
+  // Driver A can query own rides, rideOffers, & earnings
   await assertSucceeds(driverA.collection("rides").where("driverId", "==", DRIVER_A).get());
+  await assertSucceeds(
+    driverA.collection("drivers").doc(DRIVER_A).collection("rideOffers").where("status", "==", "PENDING").get()
+  );
   await assertSucceeds(driverA.collection("driverEarnings").where("driverId", "==", DRIVER_A).get());
+
+  // Driver B cannot query Driver A's rideOffers
+  await assertFails(
+    driverB.collection("drivers").doc(DRIVER_A).collection("rideOffers").where("status", "==", "PENDING").get()
+  );
 
   // Unfiltered rides query fails
   await assertFails(driverA.collection("rides").get());

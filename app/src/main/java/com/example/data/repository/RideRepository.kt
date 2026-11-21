@@ -10,7 +10,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +18,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 
 class RideRepository(private val appContext: Context) {
 
@@ -33,16 +31,24 @@ class RideRepository(private val appContext: Context) {
       ?: throw IllegalStateException("Driver must be signed in.")
   }
 
+  /**
+   * Uses a single-field status filter and sorts descending by createdAt in memory so
+   * incoming offers work immediately without failing on a missing composite index.
+   */
   fun observePendingRideOffers(driverId: String): Flow<List<RideOffer>> = flow {
+    require(driverId.isNotBlank()) { "driverId cannot be blank" }
     val query = db().collection("drivers").document(driverId)
       .collection("rideOffers")
       .whereEqualTo("status", "PENDING")
-      .orderBy("createdAt", Query.Direction.DESCENDING)
-      .limit(5)
+      .limit(10)
 
     emitAll(
       query.snapshots()
-        .map { snap -> snap.toObjects(RideOffer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .map { snap ->
+          snap.toObjects(RideOffer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            .take(5)
+        }
         .catch { error ->
           val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -57,6 +63,7 @@ class RideRepository(private val appContext: Context) {
   }
 
   fun observeRide(rideId: String): Flow<Ride?> = flow {
+    require(rideId.isNotBlank()) { "rideId cannot be blank" }
     val docRef = db().collection("rides").document(rideId)
     emitAll(
       docRef.snapshots()
@@ -69,21 +76,31 @@ class RideRepository(private val appContext: Context) {
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
           if (firestoreError == null && error is CancellationException) throw error
-          handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
+          if (FirebaseServices.auth().currentUser != null) {
+            handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
+          }
           throw error
         }
     )
   }
 
+  /**
+   * Uses a single-field driverId filter and sorts descending by createdAt in memory so
+   * ride history loads reliably without requiring a manual composite index.
+   */
   fun observeDriverRideHistory(driverId: String): Flow<List<Ride>> = flow {
+    require(driverId.isNotBlank()) { "driverId cannot be blank" }
     val query = db().collection("rides")
       .whereEqualTo("driverId", driverId)
-      .orderBy("createdAt", Query.Direction.DESCENDING)
-      .limit(50)
+      .limit(100)
 
     emitAll(
       query.snapshots()
-        .map { snap -> snap.toObjects(Ride::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .map { snap ->
+          snap.toObjects(Ride::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            .take(50)
+        }
         .catch { error ->
           val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -97,60 +114,94 @@ class RideRepository(private val appContext: Context) {
     )
   }
 
-  suspend fun acceptRideOffer(rideId: String): Result<Unit> = callRideFunction(
-    functionName = "acceptRideOffer",
-    payload = mapOf(
-      "rideId" to rideId,
-      "idempotencyKey" to UUID.randomUUID().toString()
+  suspend fun acceptRideOffer(
+    rideId: String,
+    idempotencyKey: String = "accept_${rideId.trim()}"
+  ): Result<Unit> = callRideFunction(
+    functionName = "acceptRideOffer"
+  ) {
+    val cleanRideId = rideId.trim()
+    val cleanKey = idempotencyKey.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    require(cleanKey.isNotBlank()) { "Valid idempotencyKey is required." }
+    mapOf(
+      "rideId" to cleanRideId,
+      "idempotencyKey" to cleanKey
     )
-  )
+  }
 
   suspend fun rejectRideOffer(rideId: String): Result<Unit> = callRideFunction(
-    functionName = "rejectRideOffer",
-    payload = mapOf("rideId" to rideId)
-  )
+    functionName = "rejectRideOffer"
+  ) {
+    val cleanRideId = rideId.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    mapOf("rideId" to cleanRideId)
+  }
 
   suspend fun markArrived(rideId: String): Result<Unit> = callRideFunction(
-    functionName = "markDriverArrived",
-    payload = mapOf("rideId" to rideId)
-  )
+    functionName = "markDriverArrived"
+  ) {
+    val cleanRideId = rideId.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    mapOf("rideId" to cleanRideId)
+  }
 
   suspend fun startTrip(rideId: String, startOtp: String): Result<Unit> = callRideFunction(
-    functionName = "startRideTrip",
-    payload = mapOf(
-      "rideId" to rideId,
-      "startOtp" to startOtp.trim()
+    functionName = "startRideTrip"
+  ) {
+    val cleanRideId = rideId.trim()
+    val cleanOtp = startOtp.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    require(cleanOtp.length in 4..8) { "Enter a valid customer start OTP." }
+    mapOf(
+      "rideId" to cleanRideId,
+      "startOtp" to cleanOtp
     )
-  )
+  }
 
   suspend fun completeTrip(
     rideId: String,
     actualDistanceKm: Double,
-    paymentCollected: Boolean
+    paymentCollected: Boolean,
+    idempotencyKey: String = "complete_${rideId.trim()}"
   ): Result<Unit> = callRideFunction(
-    functionName = "completeRideTrip",
-    payload = mapOf(
-      "rideId" to rideId,
+    functionName = "completeRideTrip"
+  ) {
+    val cleanRideId = rideId.trim()
+    val cleanKey = idempotencyKey.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    require(cleanKey.isNotBlank()) { "Valid idempotencyKey is required." }
+    require(actualDistanceKm.isFinite() && actualDistanceKm >= 0.0) {
+      "Actual trip distance must be a valid non-negative number."
+    }
+    mapOf(
+      "rideId" to cleanRideId,
       "actualDistanceKm" to actualDistanceKm,
       "paymentCollected" to paymentCollected,
-      "idempotencyKey" to UUID.randomUUID().toString()
+      "idempotencyKey" to cleanKey
     )
-  )
+  }
 
   suspend fun cancelActiveRide(rideId: String, reason: String): Result<Unit> = callRideFunction(
-    functionName = "cancelActiveRide",
-    payload = mapOf(
-      "rideId" to rideId,
-      "reason" to reason.trim()
+    functionName = "cancelActiveRide"
+  ) {
+    val cleanRideId = rideId.trim()
+    val cleanReason = reason.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    require(cleanReason.length in 3..240) { "Cancellation reason must be 3–240 characters." }
+    mapOf(
+      "rideId" to cleanRideId,
+      "reason" to cleanReason
     )
-  )
+  }
 
   private suspend fun callRideFunction(
     functionName: String,
-    payload: Map<String, Any>
+    buildPayload: () -> Map<String, Any>
   ): Result<Unit> {
     return try {
       requireUserId()
+      val payload = buildPayload()
       FirebaseServices.functions()
         .getHttpsCallable(functionName)
         .call(payload)

@@ -63,8 +63,8 @@ service cloud.firestore {
         (!('approvalNote' in data) || (data.approvalNote is string && data.approvalNote.size() <= 500)) &&
         data.online is bool &&
         (!('activeRideId' in data) || (data.activeRideId is string && data.activeRideId.size() <= 128)) &&
-        (!('currentLat' in data) || data.currentLat is number) &&
-        (!('currentLng' in data) || data.currentLng is number) &&
+        (!('currentLat' in data) || (data.currentLat is number && data.currentLat >= -90 && data.currentLat <= 90)) &&
+        (!('currentLng' in data) || (data.currentLng is number && data.currentLng >= -180 && data.currentLng <= 180)) &&
         (!('currentHeading' in data) || data.currentHeading is number) &&
         (!('locationUpdatedAt' in data) || (data.locationUpdatedAt is timestamp && data.locationUpdatedAt <= request.time)) &&
         (!('subscriptionPlanType' in data) || data.subscriptionPlanType in ['DAILY', 'WEEKLY', 'MONTHLY']) &&
@@ -175,6 +175,13 @@ service cloud.firestore {
           incoming().get('subscriptionExpiresAt', null) == existing().get('subscriptionExpiresAt', null) &&
           incoming().get('subscriptionGraceUntil', null) == existing().get('subscriptionGraceUntil', null) &&
           incoming().createdAt == existing().createdAt &&
+          (
+            incoming().vehicleCategory == existing().vehicleCategory ||
+            (
+              existing().approvalStatus != 'APPROVED' &&
+              !(existing().subscriptionStatus in ['ACTIVE', 'GRACE_PERIOD'])
+            )
+          ) &&
           (
             incoming().online == false ||
             (
