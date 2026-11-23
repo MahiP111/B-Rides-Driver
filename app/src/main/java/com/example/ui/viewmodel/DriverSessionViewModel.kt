@@ -47,8 +47,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 
+data class KycUploadDraft(
+  val docType: KycDocType,
+  val documentNumber: String,
+  val expiryDate: String? = null,
+  val fileUri: Uri
+)
+
 data class DriverActionFeedback(
   val isBusy: Boolean = false,
+  val progressMessage: String? = null,
   val errorMessage: String? = null,
   val successMessage: String? = null,
   val pendingGatewayOrder: CreatedSubscriptionOrder? = null
@@ -84,6 +92,9 @@ class DriverSessionViewModel(
   val currentGps: StateFlow<DriverGpsPoint?> = _currentGps.asStateFlow()
 
   private val _hasLocationPermission = MutableStateFlow(false)
+
+  private val _dismissedOfferIds = MutableStateFlow<Set<String>>(emptySet())
+  val dismissedOfferIds: StateFlow<Set<String>> = _dismissedOfferIds.asStateFlow()
 
   val profileState: StateFlow<UiState<DriverProfile?>> = driverRepository.observeDriverProfile(currentUserId)
     .map<DriverProfile?, UiState<DriverProfile?>> { UiState.Success(it) }
@@ -203,6 +214,102 @@ class DriverSessionViewModel(
   }
 
   fun evaluateEligibility(profile: DriverProfile): DriverEligibility = profile.evaluateEligibility()
+
+  fun completeDriverRegistration(
+    profileAlreadyExists: Boolean,
+    fullName: String,
+    phoneNumber: String,
+    address: String,
+    vehicleCategory: VehicleCategory,
+    vehicleRegistrationNumber: String,
+    vehicleModel: String,
+    drivingLicenceNumber: String,
+    drivingLicenceExpiry: String,
+    languageCode: String,
+    profilePhotoUri: Uri?,
+    documents: List<KycUploadDraft>,
+    onCompleted: () -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      _actionFeedback.update {
+        it.copy(
+          isBusy = true,
+          progressMessage = if (profileAlreadyExists) "Preparing document uploads..." else "Saving driver profile...",
+          errorMessage = null,
+          successMessage = null
+        )
+      }
+
+      if (!profileAlreadyExists) {
+        val profileRes = driverRepository.createDriverProfile(
+          fullName = fullName,
+          phoneNumber = phoneNumber,
+          address = address,
+          vehicleCategory = vehicleCategory,
+          vehicleRegistrationNumber = vehicleRegistrationNumber,
+          vehicleModel = vehicleModel,
+          drivingLicenceNumber = drivingLicenceNumber,
+          drivingLicenceExpiry = drivingLicenceExpiry,
+          preferredLanguage = languageCode,
+          profilePhotoUri = profilePhotoUri
+        )
+        if (profileRes.isFailure) {
+          _actionFeedback.update {
+            it.copy(
+              isBusy = false,
+              progressMessage = null,
+              errorMessage = profileRes.exceptionOrNull()?.localizedMessage ?: "Failed to save driver profile."
+            )
+          }
+          return@launch
+        }
+      }
+
+      val total = documents.size
+      for ((idx, draft) in documents.withIndex()) {
+        val label = when (draft.docType) {
+          KycDocType.IDENTITY -> "Aadhaar Card"
+          KycDocType.DRIVING_LICENCE -> "Driving Licence"
+          KycDocType.VEHICLE_RC -> "Vehicle RC"
+          KycDocType.INSURANCE -> "Vehicle Insurance"
+          KycDocType.PUC -> "Vehicle Pollution (PUC)"
+        }
+        _actionFeedback.update {
+          it.copy(progressMessage = "Uploading $label (${idx + 1}/$total)...")
+        }
+        val uploadRes = driverRepository.uploadKycDocument(
+          docType = draft.docType,
+          documentNumber = draft.documentNumber,
+          expiryDate = draft.expiryDate,
+          fileUri = draft.fileUri
+        )
+        if (uploadRes.isFailure) {
+          _actionFeedback.update {
+            it.copy(
+              isBusy = false,
+              progressMessage = null,
+              errorMessage = "Failed to upload $label: ${uploadRes.exceptionOrNull()?.localizedMessage ?: "Please try again."}"
+            )
+          }
+          return@launch
+        }
+      }
+
+      _actionFeedback.update {
+        it.copy(
+          isBusy = false,
+          progressMessage = null,
+          successMessage = "Documents submitted! Your account is under verification (up to 24 hours)."
+        )
+      }
+      onCompleted()
+    }
+  }
+
+  fun dismissExpiredOffer(rideId: String) {
+    if (rideId.isBlank()) return
+    _dismissedOfferIds.update { it + rideId }
+  }
 
   fun createProfile(
     fullName: String,

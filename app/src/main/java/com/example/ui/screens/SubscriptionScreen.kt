@@ -187,12 +187,12 @@ fun SubscriptionScreen(
             Text(
               text = "${pendingPayment.planType} Plan • ${AppTimeAndCurrency.formatInr(pendingPayment.amountInr)} • UTR: ${pendingPayment.upiTransactionRef ?: pendingPayment.gatewayOrderId}",
               style = MaterialTheme.typography.bodySmall,
-              color = Color(0xFF451A03)
+              color = BrandAmberDark
             )
             Text(
               text = "Once verified by B RIDES admin, your subscription activates immediately with grace until 11:59 PM IST on expiry date.",
               style = MaterialTheme.typography.bodySmall,
-              color = Color(0xFF451A03)
+              color = BrandAmberDark
             )
           }
         }

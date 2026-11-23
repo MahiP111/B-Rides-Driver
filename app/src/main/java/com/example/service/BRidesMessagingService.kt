@@ -7,6 +7,7 @@ import androidx.core.app.NotificationCompat
 import com.example.BRidesDriverApp
 import com.example.MainActivity
 import com.example.R
+import com.example.core.RideOfferNotificationHelper
 import com.example.data.repository.DriverRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -29,14 +30,21 @@ class BRidesMessagingService : FirebaseMessagingService() {
 
   override fun onMessageReceived(message: RemoteMessage) {
     super.onMessageReceived(message)
-    val title = message.notification?.title ?: message.data["title"] ?: getString(R.string.app_name)
+    val title = message.notification?.title ?: message.data["title"] ?: getString(R.string.incoming_ride_title)
     val body = message.notification?.body ?: message.data["body"] ?: "New update on B RIDES Driver"
-    val category = message.data["category"] ?: "RIDE"
+    val category = (message.data["category"] ?: "RIDE").uppercase()
+    val rideId = message.data["rideId"].orEmpty()
 
-    val channelId = if (category == "RIDE") {
-      getString(R.string.default_notification_channel_id)
-    } else {
-      BRidesDriverApp.CHANNEL_ACCOUNT_ALERTS
+    if (category == "RIDE" || rideId.isNotBlank()) {
+      val effectiveRideId = rideId.ifBlank { "ride_${System.currentTimeMillis()}" }
+      RideOfferNotificationHelper.showIncomingRideNotification(
+        context = applicationContext,
+        rideId = effectiveRideId,
+        title = title,
+        body = body,
+        timeoutMs = RideOfferNotificationHelper.OFFER_WINDOW_MS
+      )
+      return
     }
 
     val intent = Intent(this, MainActivity::class.java).apply {
@@ -49,7 +57,7 @@ class BRidesMessagingService : FirebaseMessagingService() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    val notification = NotificationCompat.Builder(this, channelId)
+    val notification = NotificationCompat.Builder(this, BRidesDriverApp.CHANNEL_ACCOUNT_ALERTS)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle(title)
       .setContentText(body)
@@ -59,6 +67,9 @@ class BRidesMessagingService : FirebaseMessagingService() {
       .build()
 
     val manager = getSystemService(NotificationManager::class.java)
-    manager?.notify(System.currentTimeMillis().toInt(), notification)
+    try {
+      manager?.notify(System.currentTimeMillis().toInt(), notification)
+    } catch (_: SecurityException) {
+    }
   }
 }

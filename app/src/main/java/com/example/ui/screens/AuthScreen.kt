@@ -124,8 +124,8 @@ fun AuthScreen(
             .background(
               Brush.verticalGradient(
                 colors = listOf(
-                  Color.Black.copy(alpha = 0.25f),
-                  BrandCobalt.copy(alpha = 0.88f)
+                  Color(0xFF004C6D).copy(alpha = 0.45f),
+                  BrandCobalt.copy(alpha = 0.92f)
                 )
               )
             )
@@ -140,13 +140,13 @@ fun AuthScreen(
         ) {
           Surface(
             shape = RoundedCornerShape(50),
-            color = BrandAmber
+            color = Color.White
           ) {
             Text(
               text = "B RIDES • VIZAG",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
-              color = Color(0xFF1F1300),
+              color = BrandCobalt,
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
           }
@@ -199,7 +199,7 @@ fun AuthScreen(
               Text(
                 text = localizedContext.getString(R.string.firebase_not_configured_body),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF451A03)
+                color = BrandAmberDark
               )
               TextButton(
                 onClick = { showSetupGuide = true },

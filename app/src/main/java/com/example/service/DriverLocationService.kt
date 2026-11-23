@@ -11,8 +11,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.BRidesDriverApp
 import com.example.R
+import com.example.core.FirebaseServices
 import com.example.core.LocationTracker
+import com.example.core.RideOfferNotificationHelper
 import com.example.data.repository.DriverRepository
+import com.example.data.repository.RideRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,10 +23,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import java.time.Instant
 
 class DriverLocationService : Service() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var trackingJob: Job? = null
+  private var offerMonitorJob: Job? = null
+  private var activeNotifiedOfferIds: Set<String> = emptySet()
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,6 +51,7 @@ class DriverLocationService : Service() {
     }
 
     startTracking()
+    startRideOfferMonitor()
     return START_STICKY
   }
 
@@ -61,10 +68,53 @@ class DriverLocationService : Service() {
     }
   }
 
+  /**
+   * Monitors incoming pending ride offers in real time while the driver is online,
+   * so heads-up popup notifications with alert sound fire immediately even when the
+   * app is minimized or in the background.
+   */
+  private fun startRideOfferMonitor() {
+    if (offerMonitorJob?.isActive == true) return
+    val uid = try {
+      FirebaseServices.auth().currentUser?.uid
+    } catch (_: Exception) {
+      null
+    } ?: return
+
+    val rideRepo = RideRepository(applicationContext)
+    offerMonitorJob = serviceScope.launch {
+      rideRepo.observePendingRideOffers(uid)
+        .catch { e -> Log.w(TAG, "Background ride offer monitor stopped: ${e.message}") }
+        .collect { offers ->
+          val nowSec = Instant.now().epochSecond
+          val validPending = offers.filter { offer ->
+            offer.status == "PENDING" &&
+              (offer.expiresAt == null || offer.expiresAt.seconds > nowSec)
+          }
+
+          val currentIds = validPending.map { it.rideId.ifBlank { it.id } }.filter { it.isNotBlank() }.toSet()
+          // Cancel notifications for offers that expired or were accepted/rejected
+          (activeNotifiedOfferIds - currentIds).forEach { staleId ->
+            RideOfferNotificationHelper.cancelOfferNotification(applicationContext, staleId)
+          }
+
+          // Pop heads-up sound notification for any new incoming ride offer
+          validPending.forEach { offer ->
+            val remainingMs = offer.expiresAt?.let { ts ->
+              ((ts.seconds - nowSec) * 1000L).coerceIn(5_000L, RideOfferNotificationHelper.OFFER_WINDOW_MS)
+            } ?: RideOfferNotificationHelper.OFFER_WINDOW_MS
+            RideOfferNotificationHelper.showIncomingRideOffer(applicationContext, offer, remainingMs)
+          }
+
+          activeNotifiedOfferIds = currentIds
+        }
+    }
+  }
+
   private fun buildShiftNotification(): Notification {
     return NotificationCompat.Builder(this, BRidesDriverApp.CHANNEL_SHIFT_LOCATION)
       .setContentTitle(getString(R.string.app_name))
-      .setContentText("Online in Visakhapatnam — Sharing live location for ride matching")
+      .setContentText("Online in Visakhapatnam — Listening for nearby ride requests")
       .setSmallIcon(R.mipmap.ic_launcher)
       .setOngoing(true)
       .build()
@@ -72,6 +122,10 @@ class DriverLocationService : Service() {
 
   override fun onDestroy() {
     trackingJob?.cancel()
+    offerMonitorJob?.cancel()
+    activeNotifiedOfferIds.forEach { id ->
+      RideOfferNotificationHelper.cancelOfferNotification(applicationContext, id)
+    }
     serviceScope.cancel()
     super.onDestroy()
   }

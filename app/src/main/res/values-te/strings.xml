@@ -41,10 +41,9 @@
     <string name="nav_home">హోమ్</string>
     <string name="nav_earnings">ఆదాయం</string>
     <string name="nav_subscription">ప్లాన్</string>
-    <string name="nav_kyc">డాక్యుమెంట్లు</string>
     <string name="nav_profile">ప్రొఫైల్</string>
 
-    <string name="status_pending">ఆమోదం పెండింగ్‌లో ఉంది</string>
+    <string name="status_pending">ధృవీకరణలో ఉంది</string>
     <string name="status_approved">ఆమోదించబడింది</string>
     <string name="status_rejected">తిరస్కరించబడింది</string>
     <string name="status_suspended">సస్పెండ్ చేయబడింది</string>
@@ -53,7 +52,10 @@
     <string name="go_online">ఆన్‌లైన్ వెళ్ళండి</string>
     <string name="go_offline">ఆఫ్‌లైన్ వెళ్ళండి</string>
     <string name="not_eligible_title">రైడ్‌లు స్వీకరించడానికి అర్హత లేదు</string>
-    <string name="not_eligible_pending">మీ డ్రైవర్ ప్రొఫైల్ మరియు KYC పత్రాలు అడ్మిన్ సమీక్షలో ఉన్నాయి. ఆమోదించబడిన డ్రైవర్లు మాత్రమే ఆన్‌లైన్‌లోకి వెళ్లగలరు.</string>
+    <string name="not_eligible_pending">మీ పత్రాలు ధృవీకరణలో ఉన్నాయి. మీ ఖాతాను ధృవీకరించడానికి గరిష్టంగా 24 గంటలు పట్టవచ్చు.</string>
+    <string name="under_verification_title">ధృవీకరణలో ఉంది</string>
+    <string name="under_verification_body">మీ పత్రాలు అప్‌లోడ్ చేయబడ్డాయి మరియు ధృవీకరణలో ఉన్నాయి. ధృవీకరించడానికి గరిష్టంగా 24 గంటలు పట్టవచ్చు.</string>
+    <string name="under_verification_eta_badge">ధృవీకరణకు గరిష్టంగా 24 గంటలు పడుతుంది</string>
     <string name="not_eligible_rejected">మీ KYC లేదా రిజిస్ట్రేషన్ తిరస్కరించబడింది. దయచేసి పత్రాల ఫీడ్‌బ్యాక్ చూసి మళ్లీ అప్‌లోడ్ చేయండి.</string>
     <string name="not_eligible_suspended">మీ డ్రైవర్ ఖాతా సస్పెండ్ చేయబడింది. B RIDES వైజాగ్ సపోర్ట్‌ను సంప్రదించండి.</string>
     <string name="not_eligible_subscription">మీ సబ్‌స్క్రిప్షన్ గ్రేస్ పీరియడ్ (అర్ధరాత్రి IST) తర్వాత ముగిసింది. కొత్త రైడ్‌ల కోసం ప్లాన్ పునరుద్ధరించండి.</string>

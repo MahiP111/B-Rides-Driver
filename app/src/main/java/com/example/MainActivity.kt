@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
@@ -24,8 +24,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -34,8 +36,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,15 +59,18 @@ import androidx.navigation.compose.rememberNavController
 import com.example.core.FirebaseServices
 import com.example.core.LocalDriverPreferences
 import com.example.core.LocationTracker
+import com.example.core.RideOfferNotificationHelper
 import com.example.core.UserPreferencesRepository
 import com.example.core.rememberLocalizedContext
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.DriverRepository
 import com.example.data.repository.RideRepository
 import com.example.data.repository.SubscriptionAndEarningsRepository
+import com.example.domain.model.ApprovalStatus
 import com.example.domain.model.DriverProfile
+import com.example.domain.model.KycDocType
 import com.example.domain.model.UiState
-import com.example.ui.navigation.RouteDocuments
+import com.example.ui.components.IncomingRidePopupDialog
 import com.example.ui.navigation.RouteEarnings
 import com.example.ui.navigation.RouteHome
 import com.example.ui.navigation.RouteProfile
@@ -72,28 +79,69 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DriverOnboardingScreen
 import com.example.ui.screens.EarningsScreen
 import com.example.ui.screens.HomeDashboardScreen
-import com.example.ui.screens.KycDocumentsScreen
 import com.example.ui.screens.ProfileAndSupportScreen
 import com.example.ui.screens.SubscriptionScreen
+import com.example.ui.screens.VerificationPendingScreen
 import com.example.ui.theme.BRidesDriverTheme
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SeaBlueContainer
+import com.example.ui.theme.SeaBluePrimary
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.DriverSessionViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class PendingRideNotificationAction(
+  val rideId: String,
+  val action: String,
+  val nonce: Long = System.currentTimeMillis()
+)
+
 class MainActivity : ComponentActivity() {
+
+  private val _pendingRideAction = MutableStateFlow<PendingRideNotificationAction?>(null)
+  private val pendingRideAction: StateFlow<PendingRideNotificationAction?> = _pendingRideAction.asStateFlow()
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    extractRideOfferIntent(intent)
     enableEdgeToEdge()
     setContent {
       BRidesDriverTheme {
-        BRidesDriverRoot()
+        BRidesDriverRoot(
+          pendingRideActionFlow = pendingRideAction,
+          onConsumeRideAction = { _pendingRideAction.value = null }
+        )
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    extractRideOfferIntent(intent)
+  }
+
+  private fun extractRideOfferIntent(intent: Intent?) {
+    val rideId = intent?.getStringExtra(RideOfferNotificationHelper.EXTRA_RIDE_OFFER_ID)
+    if (!rideId.isNullOrBlank()) {
+      val action = intent.getStringExtra(RideOfferNotificationHelper.EXTRA_RIDE_OFFER_ACTION)
+        ?: RideOfferNotificationHelper.ACTION_OPEN_OFFER
+      _pendingRideAction.value = PendingRideNotificationAction(rideId = rideId, action = action)
+      // Clear extras so configuration changes do not replay the action
+      intent.removeExtra(RideOfferNotificationHelper.EXTRA_RIDE_OFFER_ID)
+      intent.removeExtra(RideOfferNotificationHelper.EXTRA_RIDE_OFFER_ACTION)
     }
   }
 }
 
 @Composable
-fun BRidesDriverRoot() {
+fun BRidesDriverRoot(
+  pendingRideActionFlow: StateFlow<PendingRideNotificationAction?> = MutableStateFlow(null),
+  onConsumeRideAction: () -> Unit = {}
+) {
   val context = LocalContext.current
   val appContext = context.applicationContext
   val scope = rememberCoroutineScope()
@@ -105,6 +153,7 @@ fun BRidesDriverRoot() {
   val authRepo = remember(appContext) { AuthRepository(appContext) }
   val currentUser by authRepo.authStateFlow().collectAsStateWithLifecycle(initialValue = authRepo.currentUser())
   val firebaseConfigStatus = remember(appContext) { FirebaseServices.checkConfiguration(appContext) }
+  val pendingRideAction by pendingRideActionFlow.collectAsStateWithLifecycle()
 
   val user = currentUser
   if (user == null) {
@@ -146,7 +195,9 @@ fun BRidesDriverRoot() {
         viewModel = sessionViewModel,
         localizedContext = localizedContext,
         currentLanguage = prefs.languageCode,
-        firebaseConfigStatus = firebaseConfigStatus
+        firebaseConfigStatus = firebaseConfigStatus,
+        pendingRideAction = pendingRideAction,
+        onConsumeRideAction = onConsumeRideAction
       )
     }
   }
@@ -166,11 +217,17 @@ private fun AuthenticatedDriverShell(
   viewModel: DriverSessionViewModel,
   localizedContext: Context,
   currentLanguage: String,
-  firebaseConfigStatus: com.example.core.FirebaseConfigurationStatus
+  firebaseConfigStatus: com.example.core.FirebaseConfigurationStatus,
+  pendingRideAction: PendingRideNotificationAction?,
+  onConsumeRideAction: () -> Unit
 ) {
   val profileState by viewModel.profileState.collectAsStateWithLifecycle()
+  val kycDocsState by viewModel.kycDocuments.collectAsStateWithLifecycle()
   val feedback by viewModel.actionFeedback.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+
+  var showDashboardPreview by remember { mutableStateOf(false) }
+  var showDocsUploadOnly by remember { mutableStateOf(false) }
 
   LaunchedEffect(feedback.errorMessage, feedback.successMessage) {
     val msg = feedback.errorMessage ?: feedback.successMessage
@@ -183,7 +240,7 @@ private fun AuthenticatedDriverShell(
   when (val state = profileState) {
     is UiState.Loading -> {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
+        CircularProgressIndicator(color = SeaBluePrimary)
       }
     }
     is UiState.Error -> {
@@ -197,16 +254,28 @@ private fun AuthenticatedDriverShell(
     }
     is UiState.Success -> {
       val profile = state.data
+      val existingDocs = (kycDocsState as? UiState.Success)?.data.orEmpty()
+      val uploadedTypes = remember(existingDocs) {
+        existingDocs.map { KycDocType.safeFrom(it.docType) }.toSet()
+      }
+      val hasAllRequiredDocs = KycDocType.IDENTITY in uploadedTypes &&
+        KycDocType.DRIVING_LICENCE in uploadedTypes &&
+        KycDocType.VEHICLE_RC in uploadedTypes
+
       if (profile == null) {
         DriverOnboardingScreen(
           phoneNumber = phoneNumber,
           initialDisplayName = displayName,
+          existingProfile = null,
+          existingDocuments = emptyList(),
+          startAtDocumentsStep = false,
           localizedContext = localizedContext,
           currentLanguage = currentLanguage,
           onLanguageChanged = viewModel::setLanguage,
           feedback = feedback,
-          onSubmitProfile = { fullName, resolvedPhone, addr, cat, reg, model, dl, exp, photo ->
-            viewModel.createProfile(
+          onCompleteRegistration = { profileAlreadyExists, fullName, resolvedPhone, addr, cat, reg, model, dl, exp, photo, docs ->
+            viewModel.completeDriverRegistration(
+              profileAlreadyExists = profileAlreadyExists,
               fullName = fullName,
               phoneNumber = resolvedPhone,
               address = addr,
@@ -216,20 +285,103 @@ private fun AuthenticatedDriverShell(
               drivingLicenceNumber = dl,
               drivingLicenceExpiry = exp,
               languageCode = currentLanguage,
-              profilePhotoUri = photo
+              profilePhotoUri = photo,
+              documents = docs
             )
           },
           onLogout = { viewModel.signOut() }
         )
       } else {
-        DriverMainWorkspace(
-          profile = profile,
-          viewModel = viewModel,
-          localizedContext = localizedContext,
-          currentLanguage = currentLanguage,
-          firebaseConfigStatus = firebaseConfigStatus,
-          snackbarHostState = snackbarHostState
-        )
+        val approval = profile.approvalEnum()
+        val isPendingOrRejected = approval == ApprovalStatus.PENDING || approval == ApprovalStatus.REJECTED
+
+        if (showDocsUploadOnly) {
+          DriverOnboardingScreen(
+            phoneNumber = profile.phoneNumber.ifBlank { phoneNumber },
+            initialDisplayName = profile.fullName.ifBlank { displayName },
+            existingProfile = profile,
+            existingDocuments = existingDocs,
+            startAtDocumentsStep = true,
+            localizedContext = localizedContext,
+            currentLanguage = currentLanguage,
+            onLanguageChanged = viewModel::setLanguage,
+            feedback = feedback,
+            onCompleteRegistration = { _, fullName, resolvedPhone, addr, cat, reg, model, dl, exp, photo, docs ->
+              viewModel.completeDriverRegistration(
+                profileAlreadyExists = true,
+                fullName = fullName,
+                phoneNumber = resolvedPhone,
+                address = addr,
+                vehicleCategory = cat,
+                vehicleRegistrationNumber = reg,
+                vehicleModel = model,
+                drivingLicenceNumber = dl,
+                drivingLicenceExpiry = exp,
+                languageCode = currentLanguage,
+                profilePhotoUri = photo,
+                documents = docs,
+                onCompleted = { showDocsUploadOnly = false }
+              )
+            },
+            onBackFromDocumentsOnly = { showDocsUploadOnly = false },
+            onLogout = { viewModel.signOut() }
+          )
+        } else if (isPendingOrRejected && !showDashboardPreview) {
+          if (kycDocsState is UiState.Success && !hasAllRequiredDocs && approval == ApprovalStatus.PENDING) {
+            // Driver profile exists but required documents are not yet uploaded -> open Documents Uploading step directly
+            DriverOnboardingScreen(
+              phoneNumber = profile.phoneNumber.ifBlank { phoneNumber },
+              initialDisplayName = profile.fullName.ifBlank { displayName },
+              existingProfile = profile,
+              existingDocuments = existingDocs,
+              startAtDocumentsStep = true,
+              localizedContext = localizedContext,
+              currentLanguage = currentLanguage,
+              onLanguageChanged = viewModel::setLanguage,
+              feedback = feedback,
+              onCompleteRegistration = { _, fullName, resolvedPhone, addr, cat, reg, model, dl, exp, photo, docs ->
+                viewModel.completeDriverRegistration(
+                  profileAlreadyExists = true,
+                  fullName = fullName,
+                  phoneNumber = resolvedPhone,
+                  address = addr,
+                  vehicleCategory = cat,
+                  vehicleRegistrationNumber = reg,
+                  vehicleModel = model,
+                  drivingLicenceNumber = dl,
+                  drivingLicenceExpiry = exp,
+                  languageCode = currentLanguage,
+                  profilePhotoUri = photo,
+                  documents = docs
+                )
+              },
+              onLogout = { viewModel.signOut() }
+            )
+          } else {
+            // Show Under Verification (takes up to 24 hrs) screen
+            VerificationPendingScreen(
+              profile = profile,
+              documents = existingDocs,
+              localizedContext = localizedContext,
+              currentLanguage = currentLanguage,
+              onLanguageChanged = viewModel::setLanguage,
+              onUploadOrUpdateDocuments = { showDocsUploadOnly = true },
+              onOpenDashboardPreview = { showDashboardPreview = true },
+              onLogout = { viewModel.signOut() }
+            )
+          }
+        } else {
+          DriverMainWorkspace(
+            profile = profile,
+            viewModel = viewModel,
+            localizedContext = localizedContext,
+            currentLanguage = currentLanguage,
+            firebaseConfigStatus = firebaseConfigStatus,
+            snackbarHostState = snackbarHostState,
+            pendingRideAction = pendingRideAction,
+            onConsumeRideAction = onConsumeRideAction
+          )
+        }
       }
     }
   }
@@ -242,14 +394,17 @@ private fun DriverMainWorkspace(
   localizedContext: Context,
   currentLanguage: String,
   firebaseConfigStatus: com.example.core.FirebaseConfigurationStatus,
-  snackbarHostState: SnackbarHostState
+  snackbarHostState: SnackbarHostState,
+  pendingRideAction: PendingRideNotificationAction?,
+  onConsumeRideAction: () -> Unit
 ) {
+  val appContext = LocalContext.current.applicationContext
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDest = backStackEntry?.destination
 
-  val kycDocs by viewModel.kycDocuments.collectAsStateWithLifecycle()
   val pendingOffers by viewModel.pendingOffers.collectAsStateWithLifecycle()
+  val dismissedOfferIds by viewModel.dismissedOfferIds.collectAsStateWithLifecycle()
   val activeRide by viewModel.activeRide.collectAsStateWithLifecycle()
   val rideHistory by viewModel.rideHistory.collectAsStateWithLifecycle()
   val earningsList by viewModel.earningsList.collectAsStateWithLifecycle()
@@ -263,12 +418,12 @@ private fun DriverMainWorkspace(
   val nowEpochSeconds by viewModel.currentEpochSeconds.collectAsStateWithLifecycle()
   val feedback by viewModel.actionFeedback.collectAsStateWithLifecycle()
 
+  // Documents tab removed completely — clean 4-tab Sea Blue & White navigation
   val navItems = remember {
     listOf(
       NavItemSpec(RouteHome, R.string.nav_home, Icons.Default.Home, "nav_home"),
       NavItemSpec(RouteEarnings, R.string.nav_earnings, Icons.Default.AccountBalanceWallet, "nav_earnings"),
       NavItemSpec(RouteSubscription, R.string.nav_subscription, Icons.Default.CardMembership, "nav_subscription"),
-      NavItemSpec(RouteDocuments, R.string.nav_kyc, Icons.Default.Badge, "nav_kyc"),
       NavItemSpec(RouteProfile, R.string.nav_profile, Icons.Default.Person, "nav_profile")
     )
   }
@@ -281,6 +436,59 @@ private fun DriverMainWorkspace(
     }
   }
 
+  // Handle direct Accept / Decline / Open taps from heads-up incoming ride notifications
+  LaunchedEffect(pendingRideAction) {
+    val actionEvent = pendingRideAction ?: return@LaunchedEffect
+    RideOfferNotificationHelper.cancelOfferNotification(appContext, actionEvent.rideId)
+    navigateSingleTop(RouteHome)
+    when (actionEvent.action) {
+      RideOfferNotificationHelper.ACTION_ACCEPT_OFFER -> {
+        viewModel.acceptRideOffer(actionEvent.rideId)
+      }
+      RideOfferNotificationHelper.ACTION_DECLINE_OFFER -> {
+        viewModel.dismissExpiredOffer(actionEvent.rideId)
+        viewModel.rejectRideOffer(actionEvent.rideId)
+      }
+      else -> Unit
+    }
+    onConsumeRideAction()
+  }
+
+  // Active 30-second incoming ride popup shown across all screens when driver is Online & idle
+  val activePopupOffer = if (profile.online && activeRide == null) {
+    pendingOffers.firstOrNull { offer ->
+      val key = offer.rideId.ifBlank { offer.id }
+      offer.status == "PENDING" &&
+        key !in dismissedOfferIds &&
+        (offer.expiresAt == null || offer.expiresAt.seconds > nowEpochSeconds)
+    }
+  } else {
+    null
+  }
+
+  if (activePopupOffer != null) {
+    IncomingRidePopupDialog(
+      offer = activePopupOffer,
+      nowEpochSeconds = nowEpochSeconds,
+      localizedContext = localizedContext,
+      isBusy = feedback.isBusy,
+      onAccept = { rideId ->
+        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
+        viewModel.acceptRideOffer(rideId)
+        navigateSingleTop(RouteHome)
+      },
+      onReject = { rideId ->
+        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
+        viewModel.dismissExpiredOffer(rideId)
+        viewModel.rejectRideOffer(rideId)
+      },
+      onExpired = { rideId ->
+        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
+        viewModel.dismissExpiredOffer(rideId)
+      }
+    )
+  }
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useRail = maxWidth >= 680.dp
 
@@ -289,7 +497,7 @@ private fun DriverMainWorkspace(
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       bottomBar = {
         if (!useRail) {
-          NavigationBar {
+          NavigationBar(containerColor = PureWhite) {
             navItems.forEach { item ->
               val selected = currentDest?.hasRoute(item.route::class) == true
               NavigationBarItem(
@@ -297,6 +505,13 @@ private fun DriverMainWorkspace(
                 onClick = { navigateSingleTop(item.route) },
                 icon = { Icon(item.icon, contentDescription = localizedContext.getString(item.labelRes)) },
                 label = { Text(localizedContext.getString(item.labelRes), maxLines = 1) },
+                colors = NavigationBarItemDefaults.colors(
+                  selectedIconColor = SeaBluePrimary,
+                  selectedTextColor = SeaBluePrimary,
+                  indicatorColor = SeaBlueContainer,
+                  unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
                 modifier = Modifier.testTag(item.testTag)
               )
             }
@@ -310,7 +525,7 @@ private fun DriverMainWorkspace(
           .padding(innerPadding)
       ) {
         if (useRail) {
-          NavigationRail {
+          NavigationRail(containerColor = PureWhite) {
             navItems.forEach { item ->
               val selected = currentDest?.hasRoute(item.route::class) == true
               NavigationRailItem(
@@ -318,6 +533,13 @@ private fun DriverMainWorkspace(
                 onClick = { navigateSingleTop(item.route) },
                 icon = { Icon(item.icon, contentDescription = localizedContext.getString(item.labelRes)) },
                 label = { Text(localizedContext.getString(item.labelRes)) },
+                colors = NavigationRailItemDefaults.colors(
+                  selectedIconColor = SeaBluePrimary,
+                  selectedTextColor = SeaBluePrimary,
+                  indicatorColor = SeaBlueContainer,
+                  unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
                 modifier = Modifier.testTag(item.testTag)
               )
             }
@@ -340,6 +562,7 @@ private fun DriverMainWorkspace(
                 currentGps = currentGps,
                 earningsSummary = earningsSummary,
                 pendingOffers = pendingOffers,
+                dismissedOfferIds = dismissedOfferIds,
                 activeRide = activeRide,
                 notifications = notifications,
                 nowEpochSeconds = nowEpochSeconds,
@@ -347,15 +570,21 @@ private fun DriverMainWorkspace(
                 feedback = feedback,
                 onLocationPermissionResult = viewModel::onLocationPermissionResult,
                 onToggleOnline = { wantOnline -> viewModel.toggleOnline(wantOnline, profile) },
-                onAcceptOffer = viewModel::acceptRideOffer,
-                onRejectOffer = viewModel::rejectRideOffer,
+                onAcceptOffer = { rideId ->
+                  RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
+                  viewModel.acceptRideOffer(rideId)
+                },
+                onRejectOffer = { rideId ->
+                  RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
+                  viewModel.dismissExpiredOffer(rideId)
+                  viewModel.rejectRideOffer(rideId)
+                },
                 onMarkArrived = viewModel::markArrived,
                 onStartTrip = viewModel::startTrip,
                 onCompleteTrip = viewModel::completeTrip,
                 onCancelRide = viewModel::cancelActiveRide,
                 onMarkNotificationRead = viewModel::markNotificationRead,
                 onNavigateToSubscription = { navigateSingleTop(RouteSubscription) },
-                onNavigateToDocuments = { navigateSingleTop(RouteDocuments) },
                 onNavigateToEarnings = { navigateSingleTop(RouteEarnings) }
               )
             }
@@ -386,16 +615,6 @@ private fun DriverMainWorkspace(
               )
             }
 
-            composable<RouteDocuments> {
-              KycDocumentsScreen(
-                localizedContext = localizedContext,
-                documentsState = kycDocs,
-                feedback = feedback,
-                onUploadDocument = viewModel::uploadKycDocument,
-                onResolvePreviewUrl = viewModel::getDocumentPreviewUrl
-              )
-            }
-
             composable<RouteProfile> {
               ProfileAndSupportScreen(
                 profile = profile,
@@ -407,7 +626,6 @@ private fun DriverMainWorkspace(
                 onSaveProfile = viewModel::updateProfile,
                 onUpdateNotificationPrefs = viewModel::updateNotificationPreferences,
                 onSubmitSupportTicket = viewModel::submitSupportTicket,
-                onNavigateToDocuments = { navigateSingleTop(RouteDocuments) },
                 onNavigateToSubscription = { navigateSingleTop(RouteSubscription) },
                 onLogout = { viewModel.signOut() }
               )

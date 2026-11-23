@@ -27,33 +27,44 @@
     <string name="firebase_not_configured_body">Connect this Driver App to the existing B RIDES Customer App Firebase project. Place google-services.json in app/ and set MAPS_API_KEY in AI Studio Secrets.</string>
     <string name="view_setup_guide">View Setup Checklist</string>
 
-    <!-- Onboarding / Profile Setup -->
+    <!-- Onboarding / Multi-Step Registration -->
     <string name="onboarding_title">Driver Registration</string>
-    <string name="onboarding_subtitle">Complete your profile and vehicle details to submit KYC for Vizag operations.</string>
+    <string name="onboarding_subtitle">Complete your details, vehicle &amp; KYC info, and upload documents to start driving with B RIDES.</string>
+    <string name="onboarding_step_details">1. Details &amp; Vehicle</string>
+    <string name="onboarding_step_kyc_info">2. KYC Details</string>
+    <string name="onboarding_step_uploads">3. Upload Docs</string>
     <string name="full_name_label">Full Name (as per Licence)</string>
     <string name="address_label">Residential Address (Visakhapatnam)</string>
-    <string name="vehicle_category_label">Vehicle Category</string>
+    <string name="vehicle_category_label">Select Vehicle Type</string>
     <string name="vehicle_bike_taxi">Bike Taxi</string>
     <string name="vehicle_auto_rickshaw">Auto Rickshaw</string>
     <string name="vehicle_car_taxi">Car Taxi</string>
-    <string name="vehicle_reg_label">Vehicle Registration Number</string>
+    <string name="vehicle_reg_label">Vehicle RC Registration Number</string>
     <string name="vehicle_reg_hint">e.g. AP 39 AB 1234</string>
     <string name="vehicle_model_label">Vehicle Make &amp; Model</string>
     <string name="vehicle_model_hint">e.g. Bajaj RE / Honda Activa / Dzire</string>
+    <string name="aadhaar_number_label">Aadhaar Number (12 Digits)</string>
+    <string name="aadhaar_number_hint">e.g. 1234 5678 9012</string>
     <string name="dl_number_label">Driving Licence Number</string>
     <string name="dl_number_hint">e.g. AP03120200012345</string>
     <string name="dl_expiry_label">Driving Licence Expiry (YYYY-MM-DD)</string>
-    <string name="submit_registration_cta">Submit Profile for KYC</string>
+    <string name="insurance_number_label">Vehicle Insurance Policy No. (Optional)</string>
+    <string name="insurance_expiry_label">Insurance Expiry (YYYY-MM-DD, Optional)</string>
+    <string name="puc_number_label">Vehicle Pollution / PUC No. (Optional)</string>
+    <string name="puc_expiry_label">PUC Expiry (YYYY-MM-DD, Optional)</string>
+    <string name="submit_registration_cta">Upload &amp; Submit for Verification</string>
+    <string name="under_verification_title">Under Verification</string>
+    <string name="under_verification_body">Thank you for uploading your documents. Your driver profile and documents are currently under verification. It will take up to 24 hours to verify your account.</string>
+    <string name="under_verification_eta_badge">Verification takes up to 24 hours</string>
 
     <!-- Navigation Tabs -->
     <string name="nav_home">Home</string>
     <string name="nav_earnings">Earnings</string>
     <string name="nav_subscription">Plan</string>
-    <string name="nav_kyc">Documents</string>
     <string name="nav_profile">Profile</string>
 
     <!-- Approval & Eligibility -->
-    <string name="status_pending">Pending Approval</string>
+    <string name="status_pending">Under Verification</string>
     <string name="status_approved">Approved</string>
     <string name="status_rejected">Rejected</string>
     <string name="status_suspended">Suspended</string>
@@ -62,8 +73,8 @@
     <string name="go_online">Go Online</string>
     <string name="go_offline">Go Offline</string>
     <string name="not_eligible_title">Not Eligible to Accept Rides</string>
-    <string name="not_eligible_pending">Your driver profile and KYC documents are under admin review. Only approved drivers can go online.</string>
-    <string name="not_eligible_rejected">Your KYC or registration was rejected. Review document feedback and re-upload required files.</string>
+    <string name="not_eligible_pending">Your profile and uploaded documents are under verification. It will take up to 24 hours to verify your account.</string>
+    <string name="not_eligible_rejected">Your KYC or registration was rejected. Re-upload the requested documents for review.</string>
     <string name="not_eligible_suspended">Your driver account is currently suspended. Contact B RIDES Vizag support.</string>
     <string name="not_eligible_subscription">Your driver subscription has expired past the midnight IST grace period. Renew a plan to accept new rides.</string>
     <string name="grace_period_warning">Grace period active until midnight IST today. Renew your plan to avoid interruption.</string>
@@ -84,7 +95,7 @@
     <string name="est_fare">Est. Fare</string>
     <string name="accept_ride_cta">Accept Ride</string>
     <string name="reject_ride_cta">Decline</string>
-    <string name="expires_in">Expires in %1$ds</string>
+    <string name="expires_in">%1$ds left</string>
     <string name="active_ride_title">Active Ride</string>
     <string name="navigate_pickup_cta">Navigate to Pickup</string>
     <string name="navigate_drop_cta">Navigate to Drop</string>
@@ -95,17 +106,17 @@
     <string name="ride_otp_label">Customer Start OTP</string>
     <string name="active_ride_grace_note">Active trip may be completed even if your subscription expires mid-trip.</string>
 
-    <!-- KYC Documents -->
-    <string name="kyc_title">KYC &amp; Vehicle Documents</string>
-    <string name="kyc_subtitle">Stored securely in private Firebase Storage. Only visible to you and verified B RIDES admins.</string>
+    <!-- KYC Document Labels (used during registration upload & verification status) -->
+    <string name="kyc_title">Upload Documents</string>
+    <string name="kyc_subtitle">Upload clear photos or PDFs. Stored securely in private Firebase Storage for verification.</string>
     <string name="doc_driving_licence">Driving Licence</string>
     <string name="doc_vehicle_rc">Vehicle RC</string>
-    <string name="doc_insurance">Vehicle Insurance</string>
-    <string name="doc_puc">PUC Certificate (if applicable)</string>
-    <string name="doc_identity">Identity Document (Aadhaar / PAN)</string>
-    <string name="upload_document_cta">Upload / Update</string>
+    <string name="doc_insurance">Vehicle Insurance (Optional)</string>
+    <string name="doc_puc">Vehicle Pollution / PUC (Optional)</string>
+    <string name="doc_identity">Aadhaar Card</string>
+    <string name="upload_document_cta">Select File</string>
     <string name="doc_status_missing">Not Uploaded</string>
-    <string name="doc_status_pending">Pending Review</string>
+    <string name="doc_status_pending">Under Review</string>
     <string name="doc_status_approved">Verified</string>
     <string name="doc_status_rejected">Rejected</string>
 

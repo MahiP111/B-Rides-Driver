@@ -77,7 +77,6 @@ fun ProfileAndSupportScreen(
   ) -> Unit,
   onUpdateNotificationPrefs: (Boolean, Boolean, Boolean) -> Unit,
   onSubmitSupportTicket: (SupportCategory, String, String, String?) -> Unit,
-  onNavigateToDocuments: () -> Unit,
   onNavigateToSubscription: () -> Unit,
   onLogout: () -> Unit
 ) {
@@ -221,26 +220,20 @@ fun ProfileAndSupportScreen(
       }
     }
 
-    // Shortcuts to Ride History, Documents, Subscription History
+    // Shortcuts to Ride History & Subscription History
     Card(
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       modifier = Modifier.fillMaxWidth()
     ) {
       Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Account Records", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-          OutlinedButton(
-            onClick = { showRideHistoryDialog = true },
-            modifier = Modifier.weight(1f).testTag("open_ride_history_button")
-          ) {
-            Icon(Icons.Default.History, contentDescription = null)
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Ride History")
-          }
-          OutlinedButton(
-            onClick = onNavigateToDocuments,
-            modifier = Modifier.weight(1f).testTag("profile_to_kyc_button")
-          ) { Text("KYC Status") }
+        OutlinedButton(
+          onClick = { showRideHistoryDialog = true },
+          modifier = Modifier.fillMaxWidth().testTag("open_ride_history_button")
+        ) {
+          Icon(Icons.Default.History, contentDescription = null)
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Ride History")
         }
         OutlinedButton(
           onClick = onNavigateToSubscription,

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import android.util.Log
+import com.example.core.RideOfferNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
@@ -34,6 +35,7 @@ class BRidesDriverApp : Application() {
   }
 
   private fun createNotificationChannels() {
+    RideOfferNotificationHelper.ensureRideAlertChannel(this)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val manager = getSystemService(NotificationManager::class.java) ?: return
       val rideChannel = NotificationChannel(

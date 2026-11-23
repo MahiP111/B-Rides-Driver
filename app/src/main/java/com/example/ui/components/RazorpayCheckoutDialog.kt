@@ -357,7 +357,7 @@ private fun buildRazorpayCheckoutHtml(
     if (driverPhone.isNotBlank()) put("contact", driverPhone)
   }
   val theme = JSONObject().apply {
-    put("color", "#1B4DDB")
+    put("color", "#006994")
   }
   val retry = JSONObject().apply {
     put("enabled", true)
@@ -387,8 +387,8 @@ private fun buildRazorpayCheckoutHtml(
           margin: 0;
           padding: 24px;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-          background: #F8FAFC;
-          color: #0F172A;
+          background: #F3FAFD;
+          color: #072230;
           display: flex;
           flex-direction: column;
           align-items: center;
@@ -403,7 +403,7 @@ private fun buildRazorpayCheckoutHtml(
           padding: 24px;
           max-width: 360px;
           width: 100%;
-          box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+          box-shadow: 0 4px 20px rgba(0, 105, 148, 0.12);
         }
         .btn {
           margin-top: 16px;
@@ -411,13 +411,13 @@ private fun buildRazorpayCheckoutHtml(
           padding: 14px 16px;
           border: none;
           border-radius: 10px;
-          background: #1B4DDB;
+          background: #006994;
           color: #FFFFFF;
           font-size: 16px;
           font-weight: 600;
           cursor: pointer;
         }
-        p { color: #475569; font-size: 14px; }
+        p { color: #426678; font-size: 14px; }
       </style>
     </head>
     <body>

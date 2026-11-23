@@ -1,7 +1,6 @@
 package com.example.ui.theme
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -15,16 +14,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 private val BRidesDarkColorScheme = darkColorScheme(
-  primary = Color(0xFF60A5FA),
-  onPrimary = Color(0xFF06204A),
-  primaryContainer = Color(0xFF1E3A8A),
-  onPrimaryContainer = Color(0xFFDBEAFE),
-  secondary = BrandAmber,
-  onSecondary = Color(0xFF2B1700),
-  secondaryContainer = Color(0xFF78350F),
-  onSecondaryContainer = BrandAmberContainer,
+  primary = Color(0xFF38BDF8),
+  onPrimary = Color(0xFF002638),
+  primaryContainer = SeaBlueDeep,
+  onPrimaryContainer = Color(0xFFE0F4FC),
+  secondary = Color(0xFF7DD3FC),
+  onSecondary = Color(0xFF002638),
+  secondaryContainer = Color(0xFF0B4A6F),
+  onSecondaryContainer = SeaBlueContainer,
   tertiary = SignalEmerald,
-  onTertiary = Color(0xFF002114),
+  onTertiary = PureWhite,
   background = SurfaceDark,
   onBackground = OnSurfaceDark,
   surface = SurfaceCardDark,
@@ -38,19 +37,19 @@ private val BRidesDarkColorScheme = darkColorScheme(
 )
 
 private val BRidesLightColorScheme = lightColorScheme(
-  primary = BrandCobalt,
-  onPrimary = Color.White,
-  primaryContainer = BrandCobaltContainer,
-  onPrimaryContainer = BrandCobaltDark,
-  secondary = BrandAmber,
-  onSecondary = Color(0xFF1F1300),
-  secondaryContainer = BrandAmberContainer,
-  onSecondaryContainer = BrandAmberDark,
+  primary = SeaBluePrimary,
+  onPrimary = PureWhite,
+  primaryContainer = SeaBlueContainer,
+  onPrimaryContainer = SeaBlueDeep,
+  secondary = SeaBlueBright,
+  onSecondary = PureWhite,
+  secondaryContainer = SeaBlueContainer,
+  onSecondaryContainer = SeaBlueDeep,
   tertiary = SignalEmerald,
-  onTertiary = Color.White,
+  onTertiary = PureWhite,
   background = SurfaceLight,
   onBackground = OnSurfaceLight,
-  surface = SurfaceCardLight,
+  surface = PureWhite,
   onSurface = OnSurfaceLight,
   surfaceVariant = SurfaceVariantLight,
   onSurfaceVariant = OnSurfaceVariantLight,
@@ -69,7 +68,7 @@ val BRidesShapes = Shapes(
 
 @Composable
 fun BRidesDriverTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
+  darkTheme: Boolean = false,
   dynamicColor: Boolean = false,
   content: @Composable () -> Unit
 ) {

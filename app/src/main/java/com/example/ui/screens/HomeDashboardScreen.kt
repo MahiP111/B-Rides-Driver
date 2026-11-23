@@ -30,13 +30,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TripOrigin
 import androidx.compose.material.icons.filled.WarningAmber
@@ -97,6 +97,8 @@ import com.example.ui.theme.BrandAmber
 import com.example.ui.theme.BrandAmberContainer
 import com.example.ui.theme.BrandAmberDark
 import com.example.ui.theme.BrandCobalt
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SeaBluePrimary
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.SignalCrimsonContainer
 import com.example.ui.theme.SignalEmerald
@@ -121,6 +123,7 @@ fun HomeDashboardScreen(
   currentGps: DriverGpsPoint?,
   earningsSummary: EarningsSummary,
   pendingOffers: List<RideOffer>,
+  dismissedOfferIds: Set<String>,
   activeRide: Ride?,
   notifications: List<DriverNotification>,
   nowEpochSeconds: Long,
@@ -136,7 +139,6 @@ fun HomeDashboardScreen(
   onCancelRide: (String, String) -> Unit,
   onMarkNotificationRead: (String) -> Unit,
   onNavigateToSubscription: () -> Unit,
-  onNavigateToDocuments: () -> Unit,
   onNavigateToEarnings: () -> Unit
 ) {
   val hostContext = LocalContext.current
@@ -149,26 +151,42 @@ fun HomeDashboardScreen(
     )
   }
 
+  var hasNotificationPermission by remember {
+    mutableStateOf(
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(hostContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    )
+  }
+
   val permissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions()
   ) { grants ->
     val locGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+      ContextCompat.checkSelfPermission(hostContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+      ContextCompat.checkSelfPermission(hostContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     hasLocationPermission = locGranted
     onLocationPermissionResult(locGranted)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      hasNotificationPermission = grants[Manifest.permission.POST_NOTIFICATIONS] == true ||
+        ContextCompat.checkSelfPermission(hostContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
   }
 
-  LaunchedEffect(hasLocationPermission) {
+  LaunchedEffect(Unit) {
     onLocationPermissionResult(hasLocationPermission)
-    if (!hasLocationPermission) {
-      val perms = buildList {
+    val needed = buildList {
+      if (!hasLocationPermission) {
         add(Manifest.permission.ACCESS_FINE_LOCATION)
         add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-      }.toTypedArray()
-      permissionLauncher.launch(perms)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+    if (needed.isNotEmpty()) {
+      permissionLauncher.launch(needed.toTypedArray())
     }
   }
 
@@ -188,8 +206,9 @@ fun HomeDashboardScreen(
 
   val unreadNotifications = notifications.count { !it.read }
   val activeOffer = pendingOffers.firstOrNull {
+    val rideKey = it.rideId.ifBlank { it.id }
     val exp = it.expiresAt?.let { ts -> ts.seconds } ?: 0L
-    exp > nowEpochSeconds && it.status == "PENDING"
+    rideKey !in dismissedOfferIds && exp > nowEpochSeconds && it.status == "PENDING"
   }
 
   val driverLatLng = remember(currentGps, profile.currentLat, profile.currentLng) {
@@ -347,25 +366,13 @@ fun HomeDashboardScreen(
           }
           Text(msg, style = MaterialTheme.typography.bodySmall, color = Color(0xFF7F1D1D))
 
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (eligibility.blockingReasonKey == DriverEligibility.BlockingReason.SUBSCRIPTION_REQUIRED_OR_EXPIRED) {
-              Button(
-                onClick = onNavigateToSubscription,
-                colors = ButtonDefaults.buttonColors(containerColor = BrandCobalt),
-                modifier = Modifier.testTag("banner_renew_plan_button")
-              ) {
-                Text("Renew Plan")
-              }
-            }
-            if (eligibility.blockingReasonKey == DriverEligibility.BlockingReason.APPROVAL_PENDING ||
-              eligibility.blockingReasonKey == DriverEligibility.BlockingReason.APPROVAL_REJECTED
+          if (eligibility.blockingReasonKey == DriverEligibility.BlockingReason.SUBSCRIPTION_REQUIRED_OR_EXPIRED) {
+            Button(
+              onClick = onNavigateToSubscription,
+              colors = ButtonDefaults.buttonColors(containerColor = SeaBluePrimary),
+              modifier = Modifier.testTag("banner_renew_plan_button")
             ) {
-              OutlinedButton(
-                onClick = onNavigateToDocuments,
-                modifier = Modifier.testTag("banner_check_kyc_button")
-              ) {
-                Text("Check KYC Docs")
-              }
+              Text("Renew Plan")
             }
           }
         }
@@ -411,6 +418,46 @@ fun HomeDashboardScreen(
             modifier = Modifier.testTag("grant_location_button")
           ) {
             Text(localizedContext.getString(R.string.grant_location_cta))
+          }
+        }
+      }
+    }
+
+    // Notification Permission Prompt for background / minimized ride alert popups (Android 13+)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(
+          modifier = Modifier.padding(14.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(
+            imageVector = Icons.Default.NotificationsActive,
+            contentDescription = null,
+            tint = SeaBluePrimary
+          )
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = "Enable Ride Alert Popups",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = SeaBluePrimary
+            )
+            Text(
+              text = "Allow notifications so 30-second ride alerts ring and pop up even when the app is minimized.",
+              style = MaterialTheme.typography.bodySmall
+            )
+          }
+          Button(
+            onClick = {
+              permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            },
+            modifier = Modifier.testTag("grant_notifications_button")
+          ) {
+            Text("Allow")
           }
         }
       }
@@ -754,12 +801,12 @@ private fun IncomingRideOfferCard(
           style = MaterialTheme.typography.titleLarge,
           fontWeight = FontWeight.Bold
         )
-        Surface(shape = RoundedCornerShape(50), color = BrandAmber) {
+        Surface(shape = RoundedCornerShape(50), color = SeaBluePrimary) {
           Text(
             text = localizedContext.getString(R.string.expires_in, secondsLeft),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF1F1300),
+            color = PureWhite,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
           )
         }
