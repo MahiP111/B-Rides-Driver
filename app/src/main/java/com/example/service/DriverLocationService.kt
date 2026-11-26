@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.time.Instant
 
@@ -69,9 +70,11 @@ class DriverLocationService : Service() {
   }
 
   /**
-   * Monitors incoming pending ride offers in real time while the driver is online,
-   * so heads-up popup notifications with alert sound fire immediately even when the
-   * app is minimized or in the background.
+   * Monitors ALL incoming pending ride offers in real time while the driver is online & idle:
+   * - Fires a 15-second heads-up sound notification for every nearby order (including simultaneous orders).
+   * - Re-alerts cleanly when an unaccepted order is rebroadcast with a new round/expiry.
+   * - Immediately cancels notifications for any order accepted by another driver, cancelled,
+   *   or when this driver accepts an active ride.
    */
   private fun startRideOfferMonitor() {
     if (offerMonitorJob?.isActive == true) return
@@ -82,26 +85,41 @@ class DriverLocationService : Service() {
     } ?: return
 
     val rideRepo = RideRepository(applicationContext)
+    val driverRepo = DriverRepository(applicationContext)
     offerMonitorJob = serviceScope.launch {
-      rideRepo.observePendingRideOffers(uid)
+      combine(
+        driverRepo.observeDriverProfile(uid),
+        rideRepo.observePendingRideOffers(uid)
+      ) { profile, offers -> profile to offers }
         .catch { e -> Log.w(TAG, "Background ride offer monitor stopped: ${e.message}") }
-        .collect { offers ->
+        .collect { (profile, offers) ->
+          val canReceiveOffers = profile != null && profile.online && profile.activeRideId.isNullOrBlank()
+          if (!canReceiveOffers) {
+            RideOfferNotificationHelper.cancelAllOfferNotifications(applicationContext)
+            activeNotifiedOfferIds = emptySet()
+            return@collect
+          }
+
           val nowSec = Instant.now().epochSecond
           val validPending = offers.filter { offer ->
             offer.status == "PENDING" &&
               (offer.expiresAt == null || offer.expiresAt.seconds > nowSec)
           }
 
-          val currentIds = validPending.map { it.rideId.ifBlank { it.id } }.filter { it.isNotBlank() }.toSet()
-          // Cancel notifications for offers that expired or were accepted/rejected
+          val currentIds = validPending
+            .map { it.effectiveRideId() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+          // Immediately dismiss notifications for offers taken by another driver, cancelled, or expired
           (activeNotifiedOfferIds - currentIds).forEach { staleId ->
             RideOfferNotificationHelper.cancelOfferNotification(applicationContext, staleId)
           }
 
-          // Pop heads-up sound notification for any new incoming ride offer
+          // Pop heads-up custom alert sound notification for every new or rebroadcast nearby order
           validPending.forEach { offer ->
             val remainingMs = offer.expiresAt?.let { ts ->
-              ((ts.seconds - nowSec) * 1000L).coerceIn(5_000L, RideOfferNotificationHelper.OFFER_WINDOW_MS)
+              ((ts.seconds - nowSec) * 1000L).coerceIn(3_000L, RideOfferNotificationHelper.OFFER_WINDOW_MS)
             } ?: RideOfferNotificationHelper.OFFER_WINDOW_MS
             RideOfferNotificationHelper.showIncomingRideOffer(applicationContext, offer, remainingMs)
           }
@@ -123,9 +141,8 @@ class DriverLocationService : Service() {
   override fun onDestroy() {
     trackingJob?.cancel()
     offerMonitorJob?.cancel()
-    activeNotifiedOfferIds.forEach { id ->
-      RideOfferNotificationHelper.cancelOfferNotification(applicationContext, id)
-    }
+    RideOfferNotificationHelper.cancelAllOfferNotifications(applicationContext)
+    activeNotifiedOfferIds = emptySet()
     serviceScope.cancel()
     super.onDestroy()
   }

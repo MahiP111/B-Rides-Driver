@@ -242,10 +242,14 @@ data class RideOffer(
   val estimatedFareInr: Double = 0.0,
   val paymentMethod: String = PaymentMethod.CASH.name,
   val status: String = "PENDING",
+  val broadcastRound: Int = 1,
   val expiresAt: Timestamp? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+  fun effectiveRideId(): String = rideId.ifBlank { id }
+  fun offerInstanceKey(): String = "${effectiveRideId()}_r${broadcastRound}_${expiresAt?.seconds ?: 0L}"
+}
 
 @Keep
 @IgnoreExtraProperties

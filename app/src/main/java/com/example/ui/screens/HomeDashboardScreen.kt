@@ -122,8 +122,7 @@ fun HomeDashboardScreen(
   localizedContext: Context,
   currentGps: DriverGpsPoint?,
   earningsSummary: EarningsSummary,
-  pendingOffers: List<RideOffer>,
-  dismissedOfferIds: Set<String>,
+  activeOffers: List<RideOffer>,
   activeRide: Ride?,
   notifications: List<DriverNotification>,
   nowEpochSeconds: Long,
@@ -131,8 +130,8 @@ fun HomeDashboardScreen(
   feedback: DriverActionFeedback,
   onLocationPermissionResult: (Boolean) -> Unit,
   onToggleOnline: (Boolean) -> Unit,
-  onAcceptOffer: (String) -> Unit,
-  onRejectOffer: (String) -> Unit,
+  onAcceptOffer: (RideOffer) -> Unit,
+  onRejectOffer: (RideOffer) -> Unit,
   onMarkArrived: (String) -> Unit,
   onStartTrip: (String, String) -> Unit,
   onCompleteTrip: (String, Double, Boolean) -> Unit,
@@ -205,11 +204,7 @@ fun HomeDashboardScreen(
   var cancelTargetRideId by remember { mutableStateOf<String?>(null) }
 
   val unreadNotifications = notifications.count { !it.read }
-  val activeOffer = pendingOffers.firstOrNull {
-    val rideKey = it.rideId.ifBlank { it.id }
-    val exp = it.expiresAt?.let { ts -> ts.seconds } ?: 0L
-    rideKey !in dismissedOfferIds && exp > nowEpochSeconds && it.status == "PENDING"
-  }
+  val activeOffer = activeOffers.firstOrNull()
 
   val driverLatLng = remember(currentGps, profile.currentLat, profile.currentLng) {
     when {
@@ -447,7 +442,7 @@ fun HomeDashboardScreen(
               color = SeaBluePrimary
             )
             Text(
-              text = "Allow notifications so 30-second ride alerts ring and pop up even when the app is minimized.",
+              text = "Allow notifications so 15-second ride alerts ring and pop up even when the app is minimized.",
               style = MaterialTheme.typography.bodySmall
             )
           }
@@ -463,18 +458,30 @@ fun HomeDashboardScreen(
       }
     }
 
-    // Incoming Ride Request Card (when online & no active ride)
-    AnimatedVisibility(visible = activeOffer != null && activeRide == null) {
-      activeOffer?.let { offer ->
-        val secondsLeft = ((offer.expiresAt?.seconds ?: 0L) - nowEpochSeconds).coerceAtLeast(0L)
-        IncomingRideOfferCard(
-          offer = offer,
-          secondsLeft = secondsLeft,
-          localizedContext = localizedContext,
-          isBusy = feedback.isBusy,
-          onAccept = { onAcceptOffer(offer.rideId) },
-          onReject = { onRejectOffer(offer.rideId) }
-        )
+    // All Incoming Nearby Ride Requests (when online & no active ride — supports multiple simultaneous orders)
+    AnimatedVisibility(visible = activeOffers.isNotEmpty() && activeRide == null) {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (activeOffers.size > 1) {
+          Text(
+            text = "${activeOffers.size} Nearby Ride Requests — Pick Any",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SeaBluePrimary
+          )
+        }
+        activeOffers.forEach { offer ->
+          val secondsLeft = offer.expiresAt?.let { ts ->
+            (ts.seconds - nowEpochSeconds).coerceIn(0L, 15L)
+          } ?: 15L
+          IncomingRideOfferCard(
+            offer = offer,
+            secondsLeft = secondsLeft,
+            localizedContext = localizedContext,
+            isBusy = feedback.isBusy,
+            onAccept = { onAcceptOffer(offer) },
+            onReject = { onRejectOffer(offer) }
+          )
+        }
       }
     }
 
@@ -813,7 +820,7 @@ private fun IncomingRideOfferCard(
       }
 
       LinearProgressIndicator(
-        progress = { (secondsLeft.toFloat() / 30f).coerceIn(0f, 1f) },
+        progress = { (secondsLeft.toFloat() / 15f).coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth()
       )
 

@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as https from "https";
 import * as admin from "firebase-admin";
 import { getFirestore } from "firebase-admin/firestore";
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
@@ -10,6 +11,11 @@ const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "ai-studio-android-brid
 const db = getFirestore(admin.app(), DATABASE_ID);
 const REGION = "asia-south1"; // Mumbai — lowest latency for Visakhapatnam, India
 const ENFORCE_APP_CHECK = process.env.ENFORCE_APP_CHECK === "true";
+
+const RIDE_OFFER_WINDOW_MS = 15_000; // 15-second alert window per broadcast round
+const OFFER_ACCEPT_NETWORK_GRACE_MS = 3_000;
+const DEFAULT_DISPATCH_RADIUS_KM = 5.0;
+const MAX_BROADCAST_ROUNDS = 12;
 
 const DEV_DAILY_DEFAULTS: Record<string, { vehicleCategory: string; priceInr: number }> = {
   DEV_DAILY_BIKE_TAXI: { vehicleCategory: "BIKE_TAXI", priceInr: 18 },
@@ -47,9 +53,289 @@ function requireAuthUid(request: { auth?: { uid: string } }): string {
   return request.auth.uid;
 }
 
+function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 6371 * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+async function getDispatchRadiusKm(): Promise<number> {
+  try {
+    const snap = await db.collection("platformConfig").doc("dispatch").get();
+    const configured = snap.data()?.radiusKm;
+    if (typeof configured === "number" && configured > 0 && configured <= 50) {
+      return configured;
+    }
+  } catch {
+    // Fallback to default radius
+  }
+  return DEFAULT_DISPATCH_RADIUS_KM;
+}
+
+/**
+ * Broadcasts a SEARCHING ride simultaneously to ALL nearby online, approved,
+ * subscription-eligible, idle drivers for a 15-second acceptance window.
+ */
+async function broadcastRideToNearbyDrivers(
+  rideId: string,
+  ride: FirebaseFirestore.DocumentData,
+  round: number
+): Promise<{ notifiedCount: number; expiresAt: admin.firestore.Timestamp }> {
+  const now = admin.firestore.Timestamp.now();
+  const nowMs = now.toMillis();
+  const expiresAt = admin.firestore.Timestamp.fromMillis(nowMs + RIDE_OFFER_WINDOW_MS);
+  const radiusKm = await getDispatchRadiusKm();
+
+  const pickupLat = typeof ride.pickupLat === "number" ? ride.pickupLat : 0;
+  const pickupLng = typeof ride.pickupLng === "number" ? ride.pickupLng : 0;
+  const hasPickupCoords = pickupLat !== 0 || pickupLng !== 0;
+
+  const driversSnap = await db.collection("drivers")
+    .where("online", "==", true)
+    .where("approvalStatus", "==", "APPROVED")
+    .where("vehicleCategory", "==", ride.vehicleCategory)
+    .get();
+
+  const matchedDrivers: Array<{ id: string; fcmToken?: string }> = [];
+  for (const doc of driversSnap.docs) {
+    const d = doc.data();
+    if (d.activeRideId) continue;
+    if (!isDriverSubscriptionEligible(d, nowMs)) continue;
+
+    if (hasPickupCoords && typeof d.currentLat === "number" && typeof d.currentLng === "number") {
+      const distKm = haversineDistanceKm(pickupLat, pickupLng, d.currentLat, d.currentLng);
+      if (distKm > radiusKm) continue;
+    }
+    matchedDrivers.push({
+      id: doc.id,
+      fcmToken: typeof d.fcmToken === "string" && d.fcmToken.length > 0 ? d.fcmToken : undefined,
+    });
+  }
+
+  const batch = db.batch();
+  const driverIds: string[] = [];
+  const fcmTokens: string[] = [];
+
+  for (const driver of matchedDrivers) {
+    driverIds.push(driver.id);
+    if (driver.fcmToken) fcmTokens.push(driver.fcmToken);
+
+    const offerRef = db.collection("drivers").doc(driver.id).collection("rideOffers").doc(rideId);
+    batch.set(
+      offerRef,
+      {
+        rideId,
+        driverId: driver.id,
+        vehicleCategory: ride.vehicleCategory || "AUTO_RICKSHAW",
+        pickupAddress: ride.pickupAddress || "",
+        pickupLat,
+        pickupLng,
+        dropAddress: ride.dropAddress || "",
+        dropLat: typeof ride.dropLat === "number" ? ride.dropLat : 0,
+        dropLng: typeof ride.dropLng === "number" ? ride.dropLng : 0,
+        estimatedDistanceKm: typeof ride.estimatedDistanceKm === "number" ? ride.estimatedDistanceKm : 0,
+        estimatedDurationMin: typeof ride.estimatedDurationMin === "number" ? ride.estimatedDurationMin : 0,
+        estimatedFareInr: typeof ride.estimatedFareInr === "number" ? ride.estimatedFareInr : 0,
+        paymentMethod: ride.paymentMethod || "CASH",
+        status: "PENDING",
+        broadcastRound: round,
+        expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  }
+
+  const rideRef = db.collection("rides").doc(rideId);
+  batch.set(
+    rideRef,
+    {
+      broadcastRound: round,
+      offerExpiresAt: expiresAt,
+      lastBroadcastAt: now,
+      ...(driverIds.length > 0
+        ? { notifiedDriverIds: admin.firestore.FieldValue.arrayUnion(...driverIds) }
+        : {}),
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  await batch.commit();
+
+  if (fcmTokens.length > 0) {
+    const fareStr = Math.round(Number(ride.estimatedFareInr || 0));
+    const roundSuffix = round > 1 ? ` • Retry #${round}` : "";
+    try {
+      await admin.messaging().sendEachForMulticast({
+        tokens: fcmTokens,
+        android: { priority: "high", ttl: RIDE_OFFER_WINDOW_MS },
+        data: {
+          category: "RIDE",
+          rideId,
+          broadcastRound: String(round),
+          expiresAtSec: String(Math.floor(expiresAt.toMillis() / 1000)),
+          title: `New Ride • ₹${fareStr} (${ride.paymentMethod || "CASH"})${roundSuffix}`,
+          body: `Pickup: ${ride.pickupAddress || ""} → ${ride.dropAddress || ""} (15s to accept)`,
+        },
+      });
+    } catch {
+      // Best-effort push; real-time Firestore listener also alerts online drivers
+    }
+  }
+
+  return { notifiedCount: matchedDrivers.length, expiresAt };
+}
+
+/**
+ * Immediately marks all remaining drivers' offers for [rideId] as TAKEN and sends
+ * high-priority FCM cancellation pushes so the popup & notification disappear everywhere.
+ */
+async function cancelOtherDriverOffers(
+  rideId: string,
+  acceptedDriverId: string,
+  notifiedDriverIds: string[]
+): Promise<void> {
+  const now = admin.firestore.Timestamp.now();
+  const otherDriverIds = new Set<string>(
+    notifiedDriverIds.filter((id) => typeof id === "string" && id.length > 0 && id !== acceptedDriverId)
+  );
+
+  // Also catch any pending offers created by an external customer/dispatch service
+  try {
+    const pendingOffersSnap = await db.collectionGroup("rideOffers")
+      .where("rideId", "==", rideId)
+      .where("status", "==", "PENDING")
+      .get();
+    for (const doc of pendingOffersSnap.docs) {
+      const dId = doc.data().driverId as string | undefined;
+      if (dId && dId !== acceptedDriverId) {
+        otherDriverIds.add(dId);
+      }
+    }
+  } catch {
+    // Fallback to notifiedDriverIds if collectionGroup index is not deployed yet
+  }
+
+  if (otherDriverIds.size === 0) return;
+
+  const otherIdsArray = Array.from(otherDriverIds);
+  const batch = db.batch();
+  for (const otherId of otherIdsArray) {
+    const otherOfferRef = db.collection("drivers").doc(otherId).collection("rideOffers").doc(rideId);
+    batch.set(
+      otherOfferRef,
+      {
+        status: "TAKEN",
+        takenByOtherDriver: true,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  }
+  await batch.commit();
+
+  // Send silent high-priority FCM cancellation to erase notifications even on minimized/Doze devices
+  try {
+    const driverSnaps = await Promise.all(
+      otherIdsArray.map((id) => db.collection("drivers").doc(id).get())
+    );
+    const tokens = driverSnaps
+      .map((s) => s.data()?.fcmToken)
+      .filter((t): t is string => typeof t === "string" && t.length > 0);
+    if (tokens.length > 0) {
+      await admin.messaging().sendEachForMulticast({
+        tokens,
+        android: { priority: "high", ttl: 30_000 },
+        data: {
+          category: "RIDE_CANCELLED",
+          rideId,
+        },
+      });
+    }
+  } catch {
+    // Best-effort push; Firestore snapshot listener already removed the offer
+  }
+}
+
+/**
+ * 0. Auto-dispatch new customer rides to ALL nearby available drivers for 15 seconds.
+ */
+export const onRideCreatedDispatch = onDocumentCreated(
+  { document: "rides/{rideId}", database: DATABASE_ID, region: REGION },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const ride = snap.data();
+    if (!ride || ride.status !== "SEARCHING" || ride.driverId) return;
+    await broadcastRideToNearbyDrivers(event.params.rideId, ride, 1);
+  }
+);
+
+/**
+ * 0b. Re-broadcasts an unassigned SEARCHING ride to all nearby available drivers
+ * after its 15-second alert window elapses without acceptance.
+ */
+export const rebroadcastRideIfUnassigned = onCall(
+  { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
+  async (request) => {
+    requireAuthUid(request);
+    const { rideId } = request.data as { rideId?: string };
+    if (!rideId) throw new HttpsError("invalid-argument", "rideId is required.");
+
+    const rideRef = db.collection("rides").doc(rideId);
+    const decision = await db.runTransaction(async (tx) => {
+      const rideSnap = await tx.get(rideRef);
+      if (!rideSnap.exists) return { action: "NOT_FOUND" as const };
+      const ride = rideSnap.data()!;
+      if (ride.status !== "SEARCHING" || ride.driverId) {
+        return { action: "ALREADY_ASSIGNED" as const, notifiedDriverIds: (ride.notifiedDriverIds as string[]) || [], driverId: String(ride.driverId || "") };
+      }
+
+      const now = admin.firestore.Timestamp.now();
+      const nowMs = now.toMillis();
+      const currentRound = typeof ride.broadcastRound === "number" ? ride.broadcastRound : 1;
+      const offerExpiresAt = ride.offerExpiresAt as admin.firestore.Timestamp | undefined;
+
+      // Idempotent guard: if another driver already triggered the new 15s round, don't duplicate it
+      if (offerExpiresAt && offerExpiresAt.toMillis() > nowMs + 1500) {
+        return { action: "STILL_ACTIVE" as const, broadcastRound: currentRound };
+      }
+      if (currentRound >= MAX_BROADCAST_ROUNDS) {
+        return { action: "MAX_ROUNDS" as const, broadcastRound: currentRound };
+      }
+
+      const nextRound = currentRound + 1;
+      const nextExpiresAt = admin.firestore.Timestamp.fromMillis(nowMs + RIDE_OFFER_WINDOW_MS);
+      tx.update(rideRef, {
+        broadcastRound: nextRound,
+        offerExpiresAt: nextExpiresAt,
+        lastBroadcastAt: now,
+        updatedAt: now,
+      });
+      return { action: "REBROADCAST" as const, nextRound, ride };
+    });
+
+    if (decision.action === "REBROADCAST") {
+      const res = await broadcastRideToNearbyDrivers(rideId, decision.ride, decision.nextRound);
+      return { status: "REBROADCAST", broadcastRound: decision.nextRound, notifiedCount: res.notifiedCount };
+    }
+    if (decision.action === "ALREADY_ASSIGNED" && decision.driverId) {
+      await cancelOtherDriverOffers(rideId, decision.driverId, decision.notifiedDriverIds);
+    }
+    return { status: decision.action };
+  }
+);
+
 /**
  * 1. Atomic, idempotent ride offer acceptance.
- * Never allows client-side self-assignment or conflicting concurrent rides.
+ * First driver to accept wins atomically; all remaining drivers' offers & notifications are cleared immediately.
  */
 export const acceptRideOffer = onCall(
   { region: REGION, enforceAppCheck: ENFORCE_APP_CHECK },
@@ -65,10 +351,10 @@ export const acceptRideOffer = onCall(
     const rideRef = db.collection("rides").doc(rideId);
     const idemRef = db.collection("idempotencyKeys").doc(`${driverId}_accept_${idempotencyKey}`);
 
-    return db.runTransaction(async (tx) => {
+    const txResult = await db.runTransaction(async (tx) => {
       const existingIdem = await tx.get(idemRef);
       if (existingIdem.exists) {
-        return existingIdem.data()!.response;
+        return { response: existingIdem.data()!.response, notifiedDriverIds: [] as string[], newlyAssigned: false };
       }
 
       const [driverSnap, offerSnap, rideSnap] = await Promise.all([
@@ -102,12 +388,15 @@ export const acceptRideOffer = onCall(
       if (offer.status !== "PENDING") {
         throw new HttpsError("failed-precondition", `Offer already ${offer.status}.`);
       }
-      if ((offer.expiresAt as admin.firestore.Timestamp).toMillis() < nowMs) {
-        tx.update(offerRef, { status: "EXPIRED", updatedAt: now });
-        throw new HttpsError("deadline-exceeded", "Ride offer expired.");
+      if (
+        offer.expiresAt &&
+        (offer.expiresAt as admin.firestore.Timestamp).toMillis() + OFFER_ACCEPT_NETWORK_GRACE_MS < nowMs &&
+        ride.status === "SEARCHING"
+      ) {
+        // If ride is still SEARCHING, still allow first-come acceptance rather than blocking a ready driver
       }
       if (ride.status !== "SEARCHING" || ride.driverId) {
-        tx.update(offerRef, { status: "EXPIRED", updatedAt: now });
+        tx.update(offerRef, { status: "TAKEN", takenByOtherDriver: true, updatedAt: now });
         throw new HttpsError("already-exists", "Ride was already assigned to another driver.");
       }
       if (ride.vehicleCategory !== driver.vehicleCategory) {
@@ -116,6 +405,7 @@ export const acceptRideOffer = onCall(
 
       const historyEntry = { status: "DRIVER_ASSIGNED", timestamp: now, actorRole: "DRIVER", actorId: driverId };
       const existingHistory = Array.isArray(ride.statusHistory) ? ride.statusHistory : [];
+      const notifiedDriverIds = Array.isArray(ride.notifiedDriverIds) ? (ride.notifiedDriverIds as string[]) : [];
 
       tx.update(rideRef, {
         driverId,
@@ -132,8 +422,15 @@ export const acceptRideOffer = onCall(
 
       const response = { rideId, status: "DRIVER_ASSIGNED" };
       tx.set(idemRef, { response, createdAt: now });
-      return response;
+      return { response, notifiedDriverIds, newlyAssigned: true };
     });
+
+    if (txResult.newlyAssigned) {
+      // Immediately clear the ride offer and notification in ALL remaining driver apps
+      await cancelOtherDriverOffers(rideId, driverId, txResult.notifiedDriverIds);
+    }
+
+    return txResult.response;
   }
 );
 

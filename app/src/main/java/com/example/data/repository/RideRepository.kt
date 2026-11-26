@@ -40,14 +40,14 @@ class RideRepository(private val appContext: Context) {
     val query = db().collection("drivers").document(driverId)
       .collection("rideOffers")
       .whereEqualTo("status", "PENDING")
-      .limit(10)
+      .limit(25)
 
     emitAll(
       query.snapshots()
         .map { snap ->
           snap.toObjects(RideOffer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             .sortedByDescending { it.createdAt?.seconds ?: 0L }
-            .take(5)
+            .take(20)
         }
         .catch { error ->
           val firestoreError = generateSequence(error) { it.cause }
@@ -132,6 +132,17 @@ class RideRepository(private val appContext: Context) {
 
   suspend fun rejectRideOffer(rideId: String): Result<Unit> = callRideFunction(
     functionName = "rejectRideOffer"
+  ) {
+    val cleanRideId = rideId.trim()
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    mapOf("rideId" to cleanRideId)
+  }
+
+  /**
+   * Triggers server-side rebroadcast if 15 seconds elapsed and no driver accepted yet.
+   */
+  suspend fun rebroadcastRideIfUnassigned(rideId: String): Result<Unit> = callRideFunction(
+    functionName = "rebroadcastRideIfUnassigned"
   ) {
     val cleanRideId = rideId.trim()
     require(cleanRideId.isNotBlank()) { "Valid rideId is required." }

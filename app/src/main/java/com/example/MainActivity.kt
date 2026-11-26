@@ -404,7 +404,8 @@ private fun DriverMainWorkspace(
   val currentDest = backStackEntry?.destination
 
   val pendingOffers by viewModel.pendingOffers.collectAsStateWithLifecycle()
-  val dismissedOfferIds by viewModel.dismissedOfferIds.collectAsStateWithLifecycle()
+  val rejectedOfferKeys by viewModel.rejectedOfferKeys.collectAsStateWithLifecycle()
+  val offerCooldownUntilSec by viewModel.offerCooldownUntilSec.collectAsStateWithLifecycle()
   val activeRide by viewModel.activeRide.collectAsStateWithLifecycle()
   val rideHistory by viewModel.rideHistory.collectAsStateWithLifecycle()
   val earningsList by viewModel.earningsList.collectAsStateWithLifecycle()
@@ -436,6 +437,13 @@ private fun DriverMainWorkspace(
     }
   }
 
+  // Clear all incoming ride notifications as soon as this driver gets an active ride or goes offline
+  LaunchedEffect(activeRide?.id, profile.online) {
+    if (activeRide != null || !profile.online) {
+      RideOfferNotificationHelper.cancelAllOfferNotifications(appContext)
+    }
+  }
+
   // Handle direct Accept / Decline / Open taps from heads-up incoming ride notifications
   LaunchedEffect(pendingRideAction) {
     val actionEvent = pendingRideAction ?: return@LaunchedEffect
@@ -443,10 +451,13 @@ private fun DriverMainWorkspace(
     navigateSingleTop(RouteHome)
     when (actionEvent.action) {
       RideOfferNotificationHelper.ACTION_ACCEPT_OFFER -> {
+        RideOfferNotificationHelper.cancelAllOfferNotifications(appContext)
         viewModel.acceptRideOffer(actionEvent.rideId)
       }
       RideOfferNotificationHelper.ACTION_DECLINE_OFFER -> {
-        viewModel.dismissExpiredOffer(actionEvent.rideId)
+        pendingOffers.firstOrNull { it.effectiveRideId() == actionEvent.rideId }?.let {
+          viewModel.markOfferRejectedLocally(it)
+        }
         viewModel.rejectRideOffer(actionEvent.rideId)
       }
       else -> Unit
@@ -454,37 +465,41 @@ private fun DriverMainWorkspace(
     onConsumeRideAction()
   }
 
-  // Active 30-second incoming ride popup shown across all screens when driver is Online & idle
-  val activePopupOffer = if (profile.online && activeRide == null) {
-    pendingOffers.firstOrNull { offer ->
-      val key = offer.rideId.ifBlank { offer.id }
+  // All simultaneously available nearby orders when driver is Online & idle.
+  // Excludes offers explicitly declined in this round or in the brief 2s inter-round breather.
+  // Note: if an unaccepted offer's 15s window just expired, its status stays PENDING until
+  // another driver accepts or customer cancels; after the 2s breather it triggers rebroadcast
+  // and re-alerts nearby drivers automatically.
+  val activePopupOffers = if (profile.online && activeRide == null) {
+    pendingOffers.filter { offer ->
+      val rideId = offer.effectiveRideId()
+      val cooldownUntil = offerCooldownUntilSec[rideId] ?: 0L
       offer.status == "PENDING" &&
-        key !in dismissedOfferIds &&
-        (offer.expiresAt == null || offer.expiresAt.seconds > nowEpochSeconds)
+        offer.offerInstanceKey() !in rejectedOfferKeys &&
+        nowEpochSeconds >= cooldownUntil
     }
   } else {
-    null
+    emptyList()
   }
 
-  if (activePopupOffer != null) {
+  if (activePopupOffers.isNotEmpty()) {
     IncomingRidePopupDialog(
-      offer = activePopupOffer,
+      offers = activePopupOffers,
       nowEpochSeconds = nowEpochSeconds,
       localizedContext = localizedContext,
       isBusy = feedback.isBusy,
-      onAccept = { rideId ->
-        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
-        viewModel.acceptRideOffer(rideId)
+      onAccept = { offer ->
+        RideOfferNotificationHelper.cancelAllOfferNotifications(appContext)
+        viewModel.acceptRideOffer(offer.effectiveRideId())
         navigateSingleTop(RouteHome)
       },
-      onReject = { rideId ->
-        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
-        viewModel.dismissExpiredOffer(rideId)
-        viewModel.rejectRideOffer(rideId)
+      onReject = { offer ->
+        RideOfferNotificationHelper.cancelOfferNotification(appContext, offer.effectiveRideId())
+        viewModel.markOfferRejectedLocally(offer)
+        viewModel.rejectRideOffer(offer.effectiveRideId())
       },
-      onExpired = { rideId ->
-        RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
-        viewModel.dismissExpiredOffer(rideId)
+      onOfferCycleTimeout = { offer ->
+        viewModel.onOfferAlertCycleTimeout(offer)
       }
     )
   }
@@ -561,8 +576,7 @@ private fun DriverMainWorkspace(
                 localizedContext = localizedContext,
                 currentGps = currentGps,
                 earningsSummary = earningsSummary,
-                pendingOffers = pendingOffers,
-                dismissedOfferIds = dismissedOfferIds,
+                activeOffers = activePopupOffers,
                 activeRide = activeRide,
                 notifications = notifications,
                 nowEpochSeconds = nowEpochSeconds,
@@ -570,14 +584,14 @@ private fun DriverMainWorkspace(
                 feedback = feedback,
                 onLocationPermissionResult = viewModel::onLocationPermissionResult,
                 onToggleOnline = { wantOnline -> viewModel.toggleOnline(wantOnline, profile) },
-                onAcceptOffer = { rideId ->
-                  RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
-                  viewModel.acceptRideOffer(rideId)
+                onAcceptOffer = { offer ->
+                  RideOfferNotificationHelper.cancelAllOfferNotifications(appContext)
+                  viewModel.acceptRideOffer(offer.effectiveRideId())
                 },
-                onRejectOffer = { rideId ->
-                  RideOfferNotificationHelper.cancelOfferNotification(appContext, rideId)
-                  viewModel.dismissExpiredOffer(rideId)
-                  viewModel.rejectRideOffer(rideId)
+                onRejectOffer = { offer ->
+                  RideOfferNotificationHelper.cancelOfferNotification(appContext, offer.effectiveRideId())
+                  viewModel.markOfferRejectedLocally(offer)
+                  viewModel.rejectRideOffer(offer.effectiveRideId())
                 },
                 onMarkArrived = viewModel::markArrived,
                 onStartTrip = viewModel::startTrip,

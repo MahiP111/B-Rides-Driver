@@ -30,19 +30,31 @@ class BRidesMessagingService : FirebaseMessagingService() {
 
   override fun onMessageReceived(message: RemoteMessage) {
     super.onMessageReceived(message)
-    val title = message.notification?.title ?: message.data["title"] ?: getString(R.string.incoming_ride_title)
-    val body = message.notification?.body ?: message.data["body"] ?: "New update on B RIDES Driver"
     val category = (message.data["category"] ?: "RIDE").uppercase()
     val rideId = message.data["rideId"].orEmpty()
 
+    // Instant dismissal across all remaining drivers when the first driver accepts or customer cancels
+    if (category == "RIDE_CANCELLED" || category == "RIDE_TAKEN" || category == "RIDE_EXPIRED") {
+      if (rideId.isNotBlank()) {
+        RideOfferNotificationHelper.cancelOfferNotification(applicationContext, rideId)
+      }
+      return
+    }
+
+    val title = message.notification?.title ?: message.data["title"] ?: getString(R.string.incoming_ride_title)
+    val body = message.notification?.body ?: message.data["body"] ?: "New update on B RIDES Driver"
+
     if (category == "RIDE" || rideId.isNotBlank()) {
       val effectiveRideId = rideId.ifBlank { "ride_${System.currentTimeMillis()}" }
+      val round = message.data["broadcastRound"] ?: "1"
+      val expiresSec = message.data["expiresAtSec"] ?: System.currentTimeMillis().toString()
       RideOfferNotificationHelper.showIncomingRideNotification(
         context = applicationContext,
         rideId = effectiveRideId,
         title = title,
         body = body,
-        timeoutMs = RideOfferNotificationHelper.OFFER_WINDOW_MS
+        timeoutMs = RideOfferNotificationHelper.OFFER_WINDOW_MS,
+        instanceKey = "${effectiveRideId}_r${round}_${expiresSec}"
       )
       return
     }

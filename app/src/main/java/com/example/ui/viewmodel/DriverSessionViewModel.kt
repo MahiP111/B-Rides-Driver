@@ -93,8 +93,12 @@ class DriverSessionViewModel(
 
   private val _hasLocationPermission = MutableStateFlow(false)
 
-  private val _dismissedOfferIds = MutableStateFlow<Set<String>>(emptySet())
-  val dismissedOfferIds: StateFlow<Set<String>> = _dismissedOfferIds.asStateFlow()
+  private val _rejectedOfferKeys = MutableStateFlow<Set<String>>(emptySet())
+  val rejectedOfferKeys: StateFlow<Set<String>> = _rejectedOfferKeys.asStateFlow()
+
+  // Brief inter-round cooldown (epoch seconds) after a 15s alert finishes unaccepted before re-showing
+  private val _offerCooldownUntilSec = MutableStateFlow<Map<String, Long>>(emptyMap())
+  val offerCooldownUntilSec: StateFlow<Map<String, Long>> = _offerCooldownUntilSec.asStateFlow()
 
   val profileState: StateFlow<UiState<DriverProfile?>> = driverRepository.observeDriverProfile(currentUserId)
     .map<DriverProfile?, UiState<DriverProfile?>> { UiState.Success(it) }
@@ -306,9 +310,25 @@ class DriverSessionViewModel(
     }
   }
 
-  fun dismissExpiredOffer(rideId: String) {
+  /**
+   * Called when a 15-second alert cycle ends without acceptance:
+   * pauses the alert briefly (2s) and asks the backend to rebroadcast the ride to all
+   * nearby drivers if no driver accepted it yet. If still PENDING after the breather,
+   * the alert automatically appears again for another 15 seconds.
+   */
+  fun onOfferAlertCycleTimeout(offer: RideOffer) {
+    val rideId = offer.effectiveRideId()
     if (rideId.isBlank()) return
-    _dismissedOfferIds.update { it + rideId }
+    val cooldownUntil = Instant.now().epochSecond + 2L
+    _offerCooldownUntilSec.update { it + (rideId to cooldownUntil) }
+    viewModelScope.launch {
+      // Best-effort backend rebroadcast; if already accepted by another driver, Firestore removes it automatically
+      rideRepository.rebroadcastRideIfUnassigned(rideId)
+    }
+  }
+
+  fun markOfferRejectedLocally(offer: RideOffer) {
+    _rejectedOfferKeys.update { it + offer.offerInstanceKey() }
   }
 
   fun createProfile(
