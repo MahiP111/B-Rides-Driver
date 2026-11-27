@@ -276,6 +276,32 @@ service cloud.firestore {
       );
       // All ride assignment & status transitions MUST execute in Cloud Functions transactions
       allow create, update, delete: if false;
+
+      // In-app ride chat between the assigned driver and customer during an active ride
+      match /messages/{messageId} {
+        allow get, list: if isValidId(rideId) && isSignedIn() && (
+          get(/databases/$(database)/documents/rides/$(rideId)).data.driverId == request.auth.uid ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.customerId == request.auth.uid ||
+          isAdmin()
+        );
+
+        allow create: if isValidId(rideId) && isValidId(messageId) && isSignedIn() &&
+          exists(/databases/$(database)/documents/rides/$(rideId)) &&
+          get(/databases/$(database)/documents/rides/$(rideId)).data.status in ['DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS'] &&
+          incoming().rideId == rideId &&
+          incoming().senderId == request.auth.uid &&
+          (
+            (get(/databases/$(database)/documents/rides/$(rideId)).data.driverId == request.auth.uid && incoming().senderRole == 'DRIVER') ||
+            (get(/databases/$(database)/documents/rides/$(rideId)).data.customerId == request.auth.uid && incoming().senderRole == 'CUSTOMER')
+          ) &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 400 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().keys().hasAll(['rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']);
+
+        allow update, delete: if false;
+      }
     }
 
     // --- 3. SUBSCRIPTION PLANS (ADMIN-CONFIGURED, READ-ONLY TO DRIVERS) ---

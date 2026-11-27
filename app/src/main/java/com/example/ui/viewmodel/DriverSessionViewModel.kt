@@ -22,7 +22,9 @@ import com.example.domain.model.DriverProfile
 import com.example.domain.model.KycDocType
 import com.example.domain.model.PaymentUpiConfig
 import com.example.domain.model.Ride
+import com.example.domain.model.RideMessage
 import com.example.domain.model.RideOffer
+import com.example.domain.model.RideStatus
 import com.example.domain.model.SubscriptionPayment
 import com.example.domain.model.SubscriptionPlan
 import com.example.domain.model.SupportCategory
@@ -38,6 +40,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -91,7 +95,12 @@ class DriverSessionViewModel(
   private val _currentGps = MutableStateFlow<DriverGpsPoint?>(null)
   val currentGps: StateFlow<DriverGpsPoint?> = _currentGps.asStateFlow()
 
+  private val _activeTripTrail = MutableStateFlow<List<DriverGpsPoint>>(emptyList())
+  val activeTripTrail: StateFlow<List<DriverGpsPoint>> = _activeTripTrail.asStateFlow()
+
   private val _hasLocationPermission = MutableStateFlow(false)
+  private var lastFirestoreLocationSyncMs: Long = 0L
+  private var activeTrailRideId: String? = null
 
   private val _rejectedOfferKeys = MutableStateFlow<Set<String>>(emptySet())
   val rejectedOfferKeys: StateFlow<Set<String>> = _rejectedOfferKeys.asStateFlow()
@@ -128,6 +137,18 @@ class DriverSessionViewModel(
       emit(null)
     }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+  val activeRideMessages: StateFlow<List<RideMessage>> = activeRide
+    .flatMapLatest { ride ->
+      val rideId = ride?.id
+      if (rideId.isNullOrBlank()) flowOf(emptyList())
+      else rideRepository.observeRideMessages(rideId)
+    }
+    .catch { err ->
+      if (isPureCancellation(err)) throw err
+      emit(emptyList())
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
   val rideHistory: StateFlow<UiState<List<Ride>>> = rideRepository.observeDriverRideHistory(currentUserId)
     .map<List<Ride>, UiState<List<Ride>>> { UiState.Success(it) }
@@ -206,15 +227,108 @@ class DriverSessionViewModel(
     }
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), Instant.now().epochSecond)
 
+  init {
+    observeAdaptiveLiveLocation()
+  }
+
+  private fun observeAdaptiveLiveLocation() {
+    viewModelScope.launch {
+      combine(
+        _hasLocationPermission,
+        activeRide.map { ride -> ride?.id to ride?.statusEnum() }.distinctUntilChanged()
+      ) { granted, (rideId, status) ->
+        Triple(granted, rideId, status)
+      }
+        .distinctUntilChanged()
+        .flatMapLatest { (granted, rideId, status) ->
+          if (status != RideStatus.IN_PROGRESS || rideId != activeTrailRideId) {
+            if (status == RideStatus.IN_PROGRESS) {
+              activeTrailRideId = rideId
+              val seed = _currentGps.value
+              _activeTripTrail.value = if (seed != null) listOf(seed) else emptyList()
+            } else {
+              activeTrailRideId = null
+              _activeTripTrail.value = emptyList()
+            }
+          }
+          if (!granted) {
+            flowOf<Pair<RideStatus?, DriverGpsPoint>>()
+          } else {
+            val (intervalMs, minIntervalMs, minDistanceMeters) = when (status) {
+              RideStatus.IN_PROGRESS -> Triple(1500L, 1000L, 2f)
+              RideStatus.DRIVER_ASSIGNED, RideStatus.DRIVER_ARRIVED -> Triple(3000L, 1500L, 4f)
+              else -> Triple(6000L, 3000L, 8f)
+            }
+            locationTracker.observeLocationUpdates(
+              intervalMs = intervalMs,
+              minIntervalMs = minIntervalMs,
+              minDistanceMeters = minDistanceMeters
+            )
+              .map { point -> status to point }
+              .catch { /* Handled cleanly if GPS is temporarily disabled */ }
+          }
+        }
+        .collect { (status, rawPoint) ->
+          val prev = _currentGps.value
+          val resolvedBearing = when {
+            rawPoint.hasBearing && rawPoint.bearing > 0.0 -> rawPoint.bearing
+            prev != null && LocationTracker.distanceMeters(
+              prev.latitude,
+              prev.longitude,
+              rawPoint.latitude,
+              rawPoint.longitude
+            ) >= 2.5f -> LocationTracker.bearingDegrees(
+              prev.latitude,
+              prev.longitude,
+              rawPoint.latitude,
+              rawPoint.longitude
+            ).toDouble()
+            prev != null -> prev.bearing
+            else -> rawPoint.bearing
+          }
+
+          val enrichedPoint = rawPoint.copy(
+            bearing = resolvedBearing,
+            hasBearing = rawPoint.hasBearing || resolvedBearing > 0.0
+          )
+          _currentGps.value = enrichedPoint
+
+          if (status == RideStatus.IN_PROGRESS) {
+            _activeTripTrail.update { current ->
+              val last = current.lastOrNull()
+              if (last == null || LocationTracker.distanceMeters(
+                  last.latitude,
+                  last.longitude,
+                  enrichedPoint.latitude,
+                  enrichedPoint.longitude
+                ) >= 4f
+              ) {
+                (current + enrichedPoint).takeLast(350)
+              } else {
+                current
+              }
+            }
+          }
+
+          // Keep Firestore synced with live moving vehicle coordinates during active rides
+          val nowMs = System.currentTimeMillis()
+          val syncIntervalMs = if (status == RideStatus.IN_PROGRESS) 3000L else 6000L
+          if (status != null && nowMs - lastFirestoreLocationSyncMs >= syncIntervalMs) {
+            lastFirestoreLocationSyncMs = nowMs
+            viewModelScope.launch {
+              driverRepository.updateDriverLocation(
+                enrichedPoint.latitude,
+                enrichedPoint.longitude,
+                enrichedPoint.bearing
+              )
+            }
+          }
+        }
+    }
+  }
+
   fun onLocationPermissionResult(granted: Boolean) {
     _hasLocationPermission.value = granted
-    if (granted) {
-      viewModelScope.launch {
-        locationTracker.observeLocationUpdates(intervalMs = 6000L)
-          .catch { /* Handled cleanly if GPS disabled */ }
-          .collect { point -> _currentGps.value = point }
-      }
-    }
   }
 
   fun evaluateEligibility(profile: DriverProfile): DriverEligibility = profile.evaluateEligibility()
@@ -424,9 +538,31 @@ class DriverSessionViewModel(
     }
   }
 
-  fun markArrived(rideId: String) {
-    runAction("Marked arrived at pickup.") {
-      rideRepository.markArrived(rideId)
+  fun markArrived(rideId: String, driverName: String = "Driver") {
+    runAction("Marked arrived at pickup. You can call or message the customer now.") {
+      val result = rideRepository.markArrived(rideId)
+      if (result.isSuccess) {
+        // Best-effort arrival message in ride chat so customer is informed right away
+        rideRepository.sendRideMessage(
+          rideId = rideId,
+          senderName = driverName.ifBlank { "Driver" },
+          text = "I have reached your pickup location. Please come out when ready."
+        )
+      }
+      result
+    }
+  }
+
+  fun sendRideMessage(rideId: String, senderName: String, text: String) {
+    val clean = text.trim()
+    if (clean.isBlank()) return
+    viewModelScope.launch {
+      rideRepository.sendRideMessage(rideId, senderName, clean)
+        .onFailure { err ->
+          _actionFeedback.update {
+            it.copy(errorMessage = err.localizedMessage ?: "Failed to send message.")
+          }
+        }
     }
   }
 

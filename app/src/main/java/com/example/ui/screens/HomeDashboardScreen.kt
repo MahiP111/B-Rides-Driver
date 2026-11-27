@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TripOrigin
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -84,13 +89,17 @@ import com.example.domain.model.DriverEligibility
 import com.example.domain.model.DriverNotification
 import com.example.domain.model.DriverProfile
 import com.example.domain.model.Ride
+import com.example.domain.model.RideMessage
 import com.example.domain.model.RideOffer
 import com.example.domain.model.RideStatus
 import com.example.domain.model.VehicleCategory
 import com.example.domain.model.evaluateEligibility
 import com.example.service.DriverLocationService
 import com.example.ui.components.ApprovalStatusBadge
+import com.example.ui.components.LiveVehicleMapCard
+import com.example.ui.components.MaskedPhoneCallFallbackDialog
 import com.example.ui.components.MetricCard
+import com.example.ui.components.RideCustomerContactDialog
 import com.example.ui.components.SubscriptionStatusBadge
 import com.example.ui.components.vehicleCategoryLabel
 import com.example.ui.theme.BrandAmber
@@ -98,32 +107,25 @@ import com.example.ui.theme.BrandAmberContainer
 import com.example.ui.theme.BrandAmberDark
 import com.example.ui.theme.BrandCobalt
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SeaBlueContainer
+import com.example.ui.theme.SeaBlueDeep
 import com.example.ui.theme.SeaBluePrimary
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.SignalCrimsonContainer
 import com.example.ui.theme.SignalEmerald
 import com.example.ui.viewmodel.DriverActionFeedback
 import com.example.ui.viewmodel.EarningsSummary
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
-import com.google.maps.android.compose.Polyline
-import com.google.maps.android.compose.rememberCameraPositionState
 
 @Composable
 fun HomeDashboardScreen(
   profile: DriverProfile,
   localizedContext: Context,
   currentGps: DriverGpsPoint?,
+  activeTripTrail: List<DriverGpsPoint>,
   earningsSummary: EarningsSummary,
   activeOffers: List<RideOffer>,
   activeRide: Ride?,
+  activeRideMessages: List<RideMessage>,
   notifications: List<DriverNotification>,
   nowEpochSeconds: Long,
   firebaseConfigStatus: FirebaseConfigurationStatus,
@@ -136,6 +138,7 @@ fun HomeDashboardScreen(
   onStartTrip: (String, String) -> Unit,
   onCompleteTrip: (String, Double, Boolean) -> Unit,
   onCancelRide: (String, String) -> Unit,
+  onSendRideMessage: (String, String) -> Unit,
   onMarkNotificationRead: (String) -> Unit,
   onNavigateToSubscription: () -> Unit,
   onNavigateToEarnings: () -> Unit
@@ -199,28 +202,15 @@ fun HomeDashboardScreen(
   }
 
   var showNotificationsDialog by remember { mutableStateOf(false) }
+  var showRideChatDialog by remember { mutableStateOf(false) }
+  var showMaskedCallFallback by remember { mutableStateOf(false) }
   var startOtpTargetRideId by remember { mutableStateOf<String?>(null) }
   var completeTargetRide by remember { mutableStateOf<Ride?>(null) }
   var cancelTargetRideId by remember { mutableStateOf<String?>(null) }
 
   val unreadNotifications = notifications.count { !it.read }
   val activeOffer = activeOffers.firstOrNull()
-
-  val driverLatLng = remember(currentGps, profile.currentLat, profile.currentLng) {
-    when {
-      currentGps != null -> LatLng(currentGps.latitude, currentGps.longitude)
-      profile.currentLat != null && profile.currentLng != null -> LatLng(profile.currentLat, profile.currentLng)
-      else -> LatLng(LocationTracker.VIZAG_DEFAULT_LAT, LocationTracker.VIZAG_DEFAULT_LNG)
-    }
-  }
-
-  val cameraPositionState = rememberCameraPositionState {
-    position = CameraPosition.fromLatLngZoom(driverLatLng, 13.8f)
-  }
-
-  LaunchedEffect(driverLatLng) {
-    cameraPositionState.animate(CameraUpdateFactory.newLatLng(driverLatLng))
-  }
+  val isTripInProgress = activeRide?.statusEnum() == RideStatus.IN_PROGRESS
 
   Column(
     modifier = Modifier
@@ -485,13 +475,41 @@ fun HomeDashboardScreen(
       }
     }
 
+    // When trip has started (IN_PROGRESS), surface the live moving vehicle map immediately at the top
+    if (isTripInProgress) {
+      LiveVehicleMapCard(
+        profile = profile,
+        localizedContext = localizedContext,
+        currentGps = currentGps,
+        liveTripTrail = activeTripTrail,
+        activeRide = activeRide,
+        activeOffer = activeOffer,
+        hasLocationPermission = hasLocationPermission,
+        firebaseConfigStatus = firebaseConfigStatus,
+        onLaunchExternalNavigation = { lat, lng ->
+          launchGoogleMapsNavigation(hostContext, lat, lng, profile.vehicleEnum())
+        }
+      )
+    }
+
     // Active Ride Management Panel
     if (activeRide != null) {
       ActiveRideManagementCard(
         ride = activeRide,
+        messageCount = activeRideMessages.size,
         driverVehicle = profile.vehicleEnum(),
         localizedContext = localizedContext,
         isBusy = feedback.isBusy,
+        onCallCustomer = {
+          val dialable = activeRide.dialableCustomerPhone()
+          if (dialable != null) {
+            launchCustomerCall(hostContext, dialable)
+          } else {
+            showMaskedCallFallback = true
+          }
+        },
+        onOpenMessageChat = { showRideChatDialog = true },
+        onSendQuickMessage = { msg -> onSendRideMessage(activeRide.id, msg) },
         onNavigateTo = { lat, lng ->
           launchGoogleMapsNavigation(hostContext, lat, lng, profile.vehicleEnum())
         },
@@ -502,81 +520,21 @@ fun HomeDashboardScreen(
       )
     }
 
-    // Google Maps Live Vizag Dashboard Card
-    Card(
-      shape = RoundedCornerShape(20.dp),
-      elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(270.dp)
-    ) {
-      Box(modifier = Modifier.fillMaxSize()) {
-        GoogleMap(
-          modifier = Modifier.fillMaxSize(),
-          cameraPositionState = cameraPositionState,
-          properties = MapProperties(
-            isMyLocationEnabled = hasLocationPermission,
-            isTrafficEnabled = true
-          ),
-          uiSettings = MapUiSettings(
-            myLocationButtonEnabled = hasLocationPermission,
-            zoomControlsEnabled = true,
-            compassEnabled = true
-          )
-        ) {
-          Marker(
-            state = MarkerState(position = driverLatLng),
-            title = "Your Vehicle (${profile.vehicleRegistrationNumber})",
-            snippet = "Visakhapatnam",
-            icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE)
-          )
-
-          val targetRidePickup = activeRide?.let { LatLng(it.pickupLat, it.pickupLng) }
-            ?: activeOffer?.let { LatLng(it.pickupLat, it.pickupLng) }
-          val targetRideDrop = activeRide?.let { LatLng(it.dropLat, it.dropLng) }
-            ?: activeOffer?.let { LatLng(it.dropLat, it.dropLng) }
-
-          if (targetRidePickup != null) {
-            Marker(
-              state = MarkerState(position = targetRidePickup),
-              title = localizedContext.getString(R.string.pickup_label),
-              snippet = activeRide?.pickupAddress ?: activeOffer?.pickupAddress,
-              icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN)
-            )
-          }
-          if (targetRideDrop != null) {
-            Marker(
-              state = MarkerState(position = targetRideDrop),
-              title = localizedContext.getString(R.string.drop_label),
-              snippet = activeRide?.dropAddress ?: activeOffer?.dropAddress,
-              icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE)
-            )
-          }
-          if (targetRidePickup != null && targetRideDrop != null) {
-            Polyline(
-              points = listOf(driverLatLng, targetRidePickup, targetRideDrop),
-              color = BrandCobalt,
-              width = 10f
-            )
-          }
+    // Live Vizag Vehicle Map Card (when idle or en route to pickup)
+    if (!isTripInProgress) {
+      LiveVehicleMapCard(
+        profile = profile,
+        localizedContext = localizedContext,
+        currentGps = currentGps,
+        liveTripTrail = activeTripTrail,
+        activeRide = activeRide,
+        activeOffer = activeOffer,
+        hasLocationPermission = hasLocationPermission,
+        firebaseConfigStatus = firebaseConfigStatus,
+        onLaunchExternalNavigation = { lat, lng ->
+          launchGoogleMapsNavigation(hostContext, lat, lng, profile.vehicleEnum())
         }
-
-        if (!firebaseConfigStatus.isMapsApiKeyConfigured) {
-          Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .padding(12.dp)
-          ) {
-            Text(
-              text = "Set MAPS_API_KEY in AI Studio Secrets to render live Google Maps tiles.",
-              style = MaterialTheme.typography.bodySmall,
-              modifier = Modifier.padding(10.dp)
-            )
-          }
-        }
-      }
+      )
     }
 
     // Today's Metrics Row
@@ -748,6 +706,50 @@ fun HomeDashboardScreen(
     )
   }
 
+  // Ride Chat & Quick Message Dialog
+  if (showRideChatDialog && activeRide != null) {
+    val dialable = activeRide.dialableCustomerPhone()
+    RideCustomerContactDialog(
+      ride = activeRide,
+      messages = activeRideMessages,
+      localizedContext = localizedContext,
+      onSendMessage = { text -> onSendRideMessage(activeRide.id, text) },
+      onCallCustomer = {
+        if (dialable != null) {
+          launchCustomerCall(hostContext, dialable)
+        } else {
+          showRideChatDialog = false
+          showMaskedCallFallback = true
+        }
+      },
+      onSendSms = dialable?.let { phone ->
+        { body -> launchCustomerSms(hostContext, phone, body) }
+      },
+      onDismiss = { showRideChatDialog = false }
+    )
+  }
+
+  // Fallback dialog when customer phone is privacy-masked
+  if (showMaskedCallFallback && activeRide != null) {
+    val isArrived = activeRide.statusEnum() == RideStatus.DRIVER_ARRIVED
+    MaskedPhoneCallFallbackDialog(
+      customerName = activeRide.customerName.ifBlank { "Customer" },
+      maskedPhone = activeRide.customerMaskedPhone,
+      isArrived = isArrived,
+      onSendCallbackRequest = {
+        val text = if (isArrived) {
+          "I have reached your pickup location. Please call me or come out when ready."
+        } else {
+          "Hi! I accepted your ride. Please call me or reply here to confirm your pickup location."
+        }
+        onSendRideMessage(activeRide.id, text)
+        showRideChatDialog = true
+      },
+      onOpenChat = { showRideChatDialog = true },
+      onDismiss = { showMaskedCallFallback = false }
+    )
+  }
+
   // Cancel Ride Dialog
   cancelTargetRideId?.let { rideId ->
     var reason by remember { mutableStateOf("") }
@@ -873,9 +875,13 @@ private fun IncomingRideOfferCard(
 @Composable
 private fun ActiveRideManagementCard(
   ride: Ride,
+  messageCount: Int,
   driverVehicle: VehicleCategory,
   localizedContext: Context,
   isBusy: Boolean,
+  onCallCustomer: () -> Unit,
+  onOpenMessageChat: () -> Unit,
+  onSendQuickMessage: (String) -> Unit,
   onNavigateTo: (Double, Double) -> Unit,
   onMarkArrived: () -> Unit,
   onRequestStartOtp: () -> Unit,
@@ -883,6 +889,7 @@ private fun ActiveRideManagementCard(
   onRequestCancel: () -> Unit
 ) {
   val status = ride.statusEnum()
+  val isPickupStage = status == RideStatus.DRIVER_ASSIGNED || status == RideStatus.DRIVER_ARRIVED
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     elevation = CardDefaults.cardElevation(defaultElevation = 5.dp),
@@ -911,7 +918,7 @@ private fun ActiveRideManagementCard(
       }
 
       Text(
-        text = "Customer: ${ride.customerName} (${ride.customerMaskedPhone})",
+        text = "Customer: ${ride.customerName} (${ride.customerPhone?.takeIf { it.isNotBlank() } ?: ride.customerMaskedPhone})",
         style = MaterialTheme.typography.labelLarge
       )
       Text("${localizedContext.getString(R.string.pickup_label)}: ${ride.pickupAddress}", style = MaterialTheme.typography.bodyMedium)
@@ -922,6 +929,108 @@ private fun ActiveRideManagementCard(
         fontWeight = FontWeight.Bold,
         color = BrandCobalt
       )
+
+      // Call & Message Customer Section (highlighted after accepting & after reaching pickup)
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = SeaBlueContainer.copy(alpha = if (isPickupStage) 0.72f else 0.40f),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier.padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          if (isPickupStage) {
+            Text(
+              text = if (status == RideStatus.DRIVER_ARRIVED) {
+                localizedContext.getString(R.string.arrived_inform_banner)
+              } else {
+                localizedContext.getString(R.string.confirm_location_banner)
+              },
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = SeaBlueDeep
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Button(
+              onClick = onCallCustomer,
+              colors = ButtonDefaults.buttonColors(containerColor = SeaBluePrimary),
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("call_customer_button")
+            ) {
+              Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = localizedContext.getString(R.string.call_customer_cta),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+              )
+            }
+
+            OutlinedButton(
+              onClick = onOpenMessageChat,
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("message_customer_button")
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Message, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = if (messageCount > 0) {
+                  "${localizedContext.getString(R.string.message_customer_cta)} ($messageCount)"
+                } else {
+                  localizedContext.getString(R.string.message_customer_cta)
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+              )
+            }
+          }
+
+          // One-tap quick inform chips right on the card for fast driver use
+          if (isPickupStage) {
+            val quickCardChips = if (status == RideStatus.DRIVER_ARRIVED) {
+              listOf(
+                "I've arrived" to localizedContext.getString(R.string.quick_msg_arrived),
+                "Waiting outside" to localizedContext.getString(R.string.quick_msg_waiting_outside),
+                "Share OTP" to localizedContext.getString(R.string.quick_msg_share_otp)
+              )
+            } else {
+              listOf(
+                "Confirm pickup" to localizedContext.getString(R.string.quick_msg_confirm_pickup),
+                "On the way" to localizedContext.getString(R.string.quick_msg_on_the_way),
+                "Share landmark" to localizedContext.getString(R.string.quick_msg_share_landmark)
+              )
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              quickCardChips.forEachIndexed { idx, (label, fullMsg) ->
+                AssistChip(
+                  onClick = { onSendQuickMessage(fullMsg) },
+                  label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                  colors = AssistChipDefaults.assistChipColors(
+                    containerColor = PureWhite,
+                    labelColor = SeaBlueDeep
+                  ),
+                  modifier = Modifier.testTag("active_ride_quick_msg_$idx")
+                )
+              }
+            }
+          }
+        }
+      }
 
       Text(
         text = localizedContext.getString(R.string.active_ride_grace_note),
@@ -996,6 +1105,18 @@ private fun ActiveRideManagementCard(
       }
     }
   }
+}
+
+private fun launchCustomerCall(context: Context, phoneNumber: String) {
+  val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber"))
+  runCatching { context.startActivity(intent) }
+}
+
+private fun launchCustomerSms(context: Context, phoneNumber: String, body: String) {
+  val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phoneNumber")).apply {
+    putExtra("sms_body", body)
+  }
+  runCatching { context.startActivity(intent) }
 }
 
 private fun launchGoogleMapsNavigation(

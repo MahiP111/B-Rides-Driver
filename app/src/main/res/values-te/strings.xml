@@ -85,6 +85,24 @@
     <string name="cancel_ride_cta">రైడ్ రద్దు చేయండి</string>
     <string name="ride_otp_label">కస్టమర్ స్టార్ట్ OTP</string>
     <string name="active_ride_grace_note">ట్రిప్ మధ్యలో సబ్‌స్క్రిప్షన్ ముగిసినా ప్రస్తుత రైడ్‌ను పూర్తి చేయవచ్చు.</string>
+    <string name="call_customer_cta">కస్టమర్‌కు కాల్</string>
+    <string name="message_customer_cta">మెసేజ్</string>
+    <string name="send_sms_cta">SMS పంపండి</string>
+    <string name="ride_chat_title">కస్టమర్‌కు మెసేజ్ చేయండి</string>
+    <string name="confirm_location_banner">ఖచ్చితమైన పికప్ లొకేషన్ నిర్ధారించడానికి కాల్ లేదా మెసేజ్ చేయండి.</string>
+    <string name="arrived_inform_banner">పికప్ వద్దకు చేరుకున్నారు! కస్టమర్‌కు తెలియజేయడానికి కాల్ లేదా మెసేజ్ చేయండి.</string>
+    <string name="quick_msg_confirm_pickup">నమస్కారం! నేను మీ రైడ్ అంగీకరించాను. దయచేసి మీ ఖచ్చితమైన పికప్ లొకేషన్ నిర్ధారించండి.</string>
+    <string name="quick_msg_on_the_way">నేను మీ పికప్ లొకేషన్ వైపు వస్తున్నాను.</string>
+    <string name="quick_msg_share_landmark">సులభంగా చేరుకోవడానికి సమీప ల్యాండ్‌మార్క్ చెప్పండి.</string>
+    <string name="quick_msg_arrived">నేను మీ పికప్ లొకేషన్ వద్దకు చేరుకున్నాను. దయచేసి బయటకు రండి.</string>
+    <string name="quick_msg_waiting_outside">నేను పికప్ పాయింట్ దగ్గర బయట వేచి ఉన్నాను.</string>
+    <string name="quick_msg_share_otp">నేను చేరుకున్నాను! ఎక్కేటప్పుడు దయచేసి మీ 4-అంకెల OTP చెప్పండి.</string>
+    <string name="live_trip_badge">లైవ్ ట్రిప్</string>
+    <string name="follow_vehicle_cta">వాహనాన్ని అనుసరించండి</string>
+    <string name="live_speed_value">%1$d కి.మీ/గం</string>
+    <string name="live_remaining_km">%1$.1f కి.మీ మిగిలింది</string>
+    <string name="live_eta_min">~%1$d నిమి</string>
+    <string name="live_tracking_subtitle">లైవ్ వాహన స్థానం యాక్టివ్</string>
 
     <string name="kyc_title">KYC &amp; వాహన పత్రాలు</string>
     <string name="kyc_subtitle">ప్రైవేట్ ఫైర్‌బేస్ స్టోరేజీలో సురక్షితంగా భద్రపరచబడ్డాయి. మీకు మరియు B RIDES అడ్మిన్లకు మాత్రమే కనిపిస్తాయి.</string>

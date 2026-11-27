@@ -407,6 +407,7 @@ private fun DriverMainWorkspace(
   val rejectedOfferKeys by viewModel.rejectedOfferKeys.collectAsStateWithLifecycle()
   val offerCooldownUntilSec by viewModel.offerCooldownUntilSec.collectAsStateWithLifecycle()
   val activeRide by viewModel.activeRide.collectAsStateWithLifecycle()
+  val activeRideMessages by viewModel.activeRideMessages.collectAsStateWithLifecycle()
   val rideHistory by viewModel.rideHistory.collectAsStateWithLifecycle()
   val earningsList by viewModel.earningsList.collectAsStateWithLifecycle()
   val earningsSummary by viewModel.earningsSummary.collectAsStateWithLifecycle()
@@ -416,6 +417,7 @@ private fun DriverMainWorkspace(
   val paymentUpiConfig by viewModel.paymentUpiConfig.collectAsStateWithLifecycle()
   val notifications by viewModel.notifications.collectAsStateWithLifecycle()
   val currentGps by viewModel.currentGps.collectAsStateWithLifecycle()
+  val activeTripTrail by viewModel.activeTripTrail.collectAsStateWithLifecycle()
   val nowEpochSeconds by viewModel.currentEpochSeconds.collectAsStateWithLifecycle()
   val feedback by viewModel.actionFeedback.collectAsStateWithLifecycle()
 
@@ -575,9 +577,11 @@ private fun DriverMainWorkspace(
                 profile = profile,
                 localizedContext = localizedContext,
                 currentGps = currentGps,
+                activeTripTrail = activeTripTrail,
                 earningsSummary = earningsSummary,
                 activeOffers = activePopupOffers,
                 activeRide = activeRide,
+                activeRideMessages = activeRideMessages,
                 notifications = notifications,
                 nowEpochSeconds = nowEpochSeconds,
                 firebaseConfigStatus = firebaseConfigStatus,
@@ -593,10 +597,11 @@ private fun DriverMainWorkspace(
                   viewModel.markOfferRejectedLocally(offer)
                   viewModel.rejectRideOffer(offer.effectiveRideId())
                 },
-                onMarkArrived = viewModel::markArrived,
+                onMarkArrived = { rideId -> viewModel.markArrived(rideId, profile.fullName) },
                 onStartTrip = viewModel::startTrip,
                 onCompleteTrip = viewModel::completeTrip,
                 onCancelRide = viewModel::cancelActiveRide,
+                onSendRideMessage = { rideId, text -> viewModel.sendRideMessage(rideId, profile.fullName, text) },
                 onMarkNotificationRead = viewModel::markNotificationRead,
                 onNavigateToSubscription = { navigateSingleTop(RouteSubscription) },
                 onNavigateToEarnings = { navigateSingleTop(RouteEarnings) }

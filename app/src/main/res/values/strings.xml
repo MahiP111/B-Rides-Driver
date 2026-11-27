@@ -105,6 +105,24 @@
     <string name="cancel_ride_cta">Cancel Ride</string>
     <string name="ride_otp_label">Customer Start OTP</string>
     <string name="active_ride_grace_note">Active trip may be completed even if your subscription expires mid-trip.</string>
+    <string name="call_customer_cta">Call Customer</string>
+    <string name="message_customer_cta">Message</string>
+    <string name="send_sms_cta">Send SMS</string>
+    <string name="ride_chat_title">Message Customer</string>
+    <string name="confirm_location_banner">Call or message customer to confirm exact pickup location.</string>
+    <string name="arrived_inform_banner">Reached pickup! Call or message customer to inform them.</string>
+    <string name="quick_msg_confirm_pickup">Hi! I accepted your ride. Please confirm your exact pickup location.</string>
+    <string name="quick_msg_on_the_way">I am on the way to your pickup location.</string>
+    <string name="quick_msg_share_landmark">Please share a nearby landmark for easy pickup.</string>
+    <string name="quick_msg_arrived">I have reached your pickup location. Please come out when ready.</string>
+    <string name="quick_msg_waiting_outside">I am waiting outside near the pickup point.</string>
+    <string name="quick_msg_share_otp">I am here! Please share your 4-digit ride start OTP when boarding.</string>
+    <string name="live_trip_badge">LIVE TRIP</string>
+    <string name="follow_vehicle_cta">Follow Vehicle</string>
+    <string name="live_speed_value">%1$d km/h</string>
+    <string name="live_remaining_km">%1$.1f km left</string>
+    <string name="live_eta_min">~%1$d min</string>
+    <string name="live_tracking_subtitle">Live vehicle position active</string>
 
     <!-- KYC Document Labels (used during registration upload & verification status) -->
     <string name="kyc_title">Upload Documents</string>

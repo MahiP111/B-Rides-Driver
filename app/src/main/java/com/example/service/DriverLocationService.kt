@@ -61,7 +61,11 @@ class DriverLocationService : Service() {
     val tracker = LocationTracker(applicationContext)
     val driverRepo = DriverRepository(applicationContext)
     trackingJob = serviceScope.launch {
-      tracker.observeLocationUpdates(intervalMs = 8000L)
+      tracker.observeLocationUpdates(
+        intervalMs = 4000L,
+        minIntervalMs = 2000L,
+        minDistanceMeters = 4f
+      )
         .catch { e -> Log.w(TAG, "Location tracking stopped: ${e.message}") }
         .collect { point ->
           driverRepo.updateDriverLocation(point.latitude, point.longitude, point.bearing)

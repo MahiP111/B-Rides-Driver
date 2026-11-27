@@ -5,9 +5,11 @@ import com.example.core.FirebaseServices
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.domain.model.Ride
+import com.example.domain.model.RideMessage
 import com.example.domain.model.RideOffer
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
@@ -82,6 +84,60 @@ class RideRepository(private val appContext: Context) {
           throw error
         }
     )
+  }
+
+  /**
+   * Streams real-time chat messages between the assigned driver and customer for an active ride.
+   */
+  fun observeRideMessages(rideId: String): Flow<List<RideMessage>> = flow {
+    require(rideId.isNotBlank()) { "rideId cannot be blank" }
+    val colRef = db().collection("rides").document(rideId).collection("messages")
+    emitAll(
+      colRef.limit(100).snapshots()
+        .map { snap ->
+          snap.toObjects(RideMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+        }
+        .catch { error ->
+          val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+          if (firestoreError == null && error is CancellationException) throw error
+          if (FirebaseServices.auth().currentUser != null) {
+            handleFirestoreError(firestoreError ?: error, OperationType.LIST, colRef.path)
+          }
+          throw error
+        }
+    )
+  }
+
+  suspend fun sendRideMessage(
+    rideId: String,
+    senderName: String,
+    text: String
+  ): Result<Unit> = runCatching {
+    val uid = requireUserId()
+    val cleanRideId = rideId.trim()
+    val cleanText = text.trim()
+    val cleanName = senderName.trim().ifBlank { "Driver" }.take(80)
+    require(cleanRideId.isNotBlank()) { "Valid rideId is required." }
+    require(cleanText.isNotBlank() && cleanText.length <= 400) { "Message must be between 1 and 400 characters." }
+
+    val colRef = db().collection("rides").document(cleanRideId).collection("messages")
+    val payload = mapOf(
+      "rideId" to cleanRideId,
+      "senderId" to uid,
+      "senderRole" to "DRIVER",
+      "senderName" to cleanName,
+      "text" to cleanText,
+      "createdAt" to FieldValue.serverTimestamp()
+    )
+    try {
+      colRef.document().set(payload).await()
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, colRef.path)
+      throw e
+    }
   }
 
   /**

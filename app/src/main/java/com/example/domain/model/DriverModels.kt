@@ -262,12 +262,25 @@ data class RideStatusEvent(
 
 @Keep
 @IgnoreExtraProperties
+data class RideMessage(
+  @DocumentId val id: String = "",
+  val rideId: String = "",
+  val senderId: String = "",
+  val senderRole: String = "DRIVER",
+  val senderName: String = "",
+  val text: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class Ride(
   @DocumentId val id: String = "",
   val customerId: String = "",
   val driverId: String? = null,
   val customerName: String = "",
   val customerMaskedPhone: String = "",
+  val customerPhone: String? = null,
   val vehicleCategory: String = VehicleCategory.AUTO_RICKSHAW.name,
   val pickupAddress: String = "",
   val pickupLat: Double = 0.0,
@@ -293,6 +306,23 @@ data class Ride(
   @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
   fun statusEnum(): RideStatus = RideStatus.safeFrom(status)
+
+  /**
+   * Returns a clean dialable phone number if present (prefers [customerPhone],
+   * or falls back to [customerMaskedPhone] only when it contains unmasked digits).
+   */
+  fun dialableCustomerPhone(): String? {
+    val candidates = listOfNotNull(customerPhone, customerMaskedPhone)
+    for (raw in candidates) {
+      val trimmed = raw.trim()
+      if (trimmed.isBlank()) continue
+      if (trimmed.contains('*') || trimmed.contains('x', ignoreCase = true)) continue
+      val cleaned = trimmed.filter { it.isDigit() || it == '+' }
+      val digitCount = cleaned.count { it.isDigit() }
+      if (digitCount in 10..15) return cleaned
+    }
+    return null
+  }
 }
 
 @Keep
